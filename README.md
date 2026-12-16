@@ -1,13 +1,29 @@
 # WebCure
 
-Browser automation for AI agents and developers. Search the web, test browser-based applications, and record automation scripts — all from your editor.
+Browser automation for AI agents and developers. Drive real web applications — Saviynt and any other browser-based app — from GitHub Copilot chat, from a terminal agent (Copilot CLI, Claude Code, Cursor, Antigravity …), from Python, or from recorded test scripts.
 
-WebCure is a **hybrid** VS Code extension that combines two separate browser automation approaches into one package:
+WebCure is a VS Code extension with **three front doors onto one Playwright engine**:
 
-1. **Language Model Tools** — 28 tools registered with VS Code's `vscode.lm.registerTool()` API so GitHub Copilot can control the browser directly in chat.
-2. **File Bridge + CLI** — A file-based protocol (`.webcure/input.json` → `output.json`) with a CLI wrapper so AI agents in **Cursor**, **Antigravity**, or any terminal-capable IDE can control the same browser engine via shell commands.
+1. **Language Model Tools** — 49 `explorer_*` tools registered with `vscode.lm.registerTool()` and grouped into two tool sets (`#webcure`, `#webcureRead`) so Copilot can control the browser directly in chat.
+2. **File Bridge + CLI** — a concurrency-safe file protocol (`.webcure/requests/` → `.webcure/responses/`) wrapped by `node .webcure/cli.js`, so any agent that can run shell commands can drive the same browser.
+3. **HTTP API + Python client** — an optional, loopback-only, token-protected HTTP API (`POST /invoke`) and the `webcure` Python package.
 
-Both approaches share the same Playwright-based browser engine. Whether Copilot invokes `explorer_navigate` or a Cursor agent runs `node .webcure/cli.js navigate url=...`, the same underlying code executes.
+All three go through the same tool registry (`src/tools/registry.ts`): `explorer_click` in Copilot, `node .webcure/cli.js click …` in a terminal and `webcure.click(…)` in Python execute exactly the same code and return the same `{ok, text, data, error}` result.
+
+### What's new in 1.1
+
+- **21 new tools** — `explorer_get`, `explorer_assert`, `explorer_extract_table`, `explorer_open_menu`, `explorer_search`, `explorer_wait_idle`, `explorer_wait_for_response`, `explorer_session`, `explorer_storage`, `explorer_emulate`, `explorer_downloads`, `explorer_scroll`, `explorer_mouse`, `explorer_page_info`, `explorer_frames`, `explorer_highlight`, `explorer_pdf`, `explorer_network_request`, `explorer_record`, `explorer_trace`, `explorer_batch`.
+- **One targeting model everywhere** — `ref`, `role`+`name`, `label`, `text`, `placeholder`, `testId` or `selector`, plus `exact`, `nth`, `frame`, `within` and positional modifiers (`near`, `above`, `below`, `toLeftOf`, `toRightOf`). Iframes are supported through `frame=`.
+- **Structured, actionable errors** — `NOT_FOUND`, `AMBIGUOUS`, `NOT_VISIBLE`, `DISABLED`, `TIMEOUT`, `ASSERTION_FAILED`, … each with a hint. Missing elements fail fast instead of waiting 30 s.
+- **Saviynt site profile** — menu navigation (`Admin > Identity Repository > Users`), grid extraction, search boxes and spinner/XHR-aware idle waits tuned for Saviynt; generic fallbacks for other apps.
+- **Bridge protocol v2** — per-request files, atomic writes, a heartbeat, parallel-safe clients, a new CLI with exit codes, `--text`, `--input` and `status`.
+- **Secure HTTP API** — loopback only, per-install token, browser origins rejected.
+- **Login sessions** — save/restore cookies + storage (`explorer_session`), optional persistent browser profile.
+- **Recorder hardening** — secrets are never written to recordings or scripts, Python generation is escaping-safe, `assert not visible` really fails, and generated scripts honour `HEADLESS` / `BROWSER_CHANNEL`.
+- **Trace → script** — record the agent's tool calls and export them as Markdown, JSON or a replayable Python script.
+- **Settings** for browser channel, headless mode, viewport, persistent profile, downloads, timeouts, evaluate policy and output limits.
+
+See [CHANGELOG.md](CHANGELOG.md) for the full list and [docs/agent-instructions.md](docs/agent-instructions.md) for a ready-to-paste agent prompt.
 
 ---
 
@@ -17,10 +33,14 @@ Both approaches share the same Playwright-based browser engine. Whether Copilot 
 - [Prerequisites](#prerequisites)
 - [Installation (Step by Step)](#installation-step-by-step)
 - [Quick Start: VS Code Copilot (Language Model Tools)](#quick-start-vs-code-copilot-language-model-tools)
-- [Quick Start: Cursor / AI Agents (File Bridge + CLI)](#quick-start-cursor--ai-agents-file-bridge--cli)
+- [Quick Start: Terminal Agents (File Bridge + CLI)](#quick-start-terminal-agents-file-bridge--cli)
+- [Targeting Elements](#targeting-elements)
+- [Results and Errors](#results-and-errors)
 - [Language Model Tools Reference](#language-model-tools-reference)
-- [File Bridge Commands Reference](#file-bridge-commands-reference)
-- [How LM Tools and Bridge Commands Relate](#how-lm-tools-and-bridge-commands-relate)
+- [Working with Saviynt](#working-with-saviynt)
+- [Login Sessions](#login-sessions)
+- [Tracing and Batching](#tracing-and-batching)
+- [CLI and File Bridge Reference](#cli-and-file-bridge-reference)
 - [VS Code Commands (Command Palette)](#vs-code-commands-command-palette)
 - [HTTP API Server](#http-api-server)
 - [Browser Session Recording](#browser-session-recording)
@@ -37,42 +57,44 @@ Both approaches share the same Playwright-based browser engine. Whether Copilot 
 ## Architecture Overview
 
 ```
-┌─────────────────────────────────────────────────────────────────────┐
-│                          WebCure Extension                          │
-│                                                                     │
-│  ┌──────────────────────┐   ┌──────────────────────┐                │
-│  │ Language Model Tools │   │ File Bridge + CLI    │                │
-│  │ (VS Code Copilot)    │   │ (Cursor / Agents)    │                │
-│  │                      │   │                      │                │
-│  │ 28 explorer_* tools  │   │ .webcure/input.json  │                │
-│  │ registered via       │   │ .webcure/output.json │                │
-│  │ vscode.lm API        │   │ .webcure/cli.js      │                │
-│  └──────────┬───────────┘   └──────────┬───────────┘                │
-│             │                          │                            │
-│             ▼                          ▼                            │
-│  ┌───────────────────────────────────────────────┐                  │
-│  │       Shared Tool Instances (28 tools)        │                  │
-│  └───────────────────────┬───────────────────────┘                  │
-│                          │                                          │
-│                          ▼                                          │
-│  ┌───────────────────────────────────────────────┐                  │
-│  │       BrowserManager (Playwright-core)        │                  │
-│  │          Uses system Chrome or Edge           │                  │
-│  └───────────────────────────────────────────────┘                  │
-│                                                                     │
-│  ┌─────────────────-┐  ┌─────────────────────┐  ┌─────────────────┐ │
-│  │ HTTP API Server  │  │ API Script Recorder │  │ Browser Session │ │
-│  │ (port 5678)      │  │ (Legacy)            │  │ Recorder        │ │
-│  └────────────────-─┘  └─────────────────────┘  └─────────────────┘ │
-└─────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────┐
+│                             WebCure Extension                            │
+│                                                                          │
+│  ┌───────────────────┐  ┌─────────────────────┐  ┌────────────────────┐  │
+│  │ LM Tools          │  │ File Bridge v2      │  │ HTTP API           │  │
+│  │ 49 explorer_*     │  │ .webcure/requests/  │  │ 127.0.0.1:5678     │  │
+│  │ tool sets:        │  │ .webcure/responses/ │  │ Bearer token       │  │
+│  │ #webcure          │  │ bridge.json (beat)  │  │ .webcure/api-token │  │
+│  │ #webcureRead      │  │ cli.js              │  │ Python client      │  │
+│  └─────────┬─────────┘  └──────────┬──────────┘  └─────────┬──────────┘  │
+│            └───────────────────────┼───────────────────────┘             │
+│                                    ▼                                     │
+│   ┌──────────────────────────────────────────────────────────────────┐   │
+│   │ Tool registry (src/tools/registry.ts)                            │   │
+│   │  command map + legacy aliases → TOOL_SPECS → {ok,text,data,error}│   │
+│   │  trace hook · error codes · output limits                        │   │
+│   └───────────────────────────────┬──────────────────────────────────┘   │
+│                                   ▼                                      │
+│   ┌──────────────────────────────────────────────────────────────────┐   │
+│   │ Targeting (core/targeting.ts) · Snapshot refs (core/snapshot.ts) │   │
+│   │ Site profiles (profiles/: saviynt, generic)                      │   │
+│   └───────────────────────────────┬──────────────────────────────────┘   │
+│                                   ▼                                      │
+│   ┌──────────────────────────────────────────────────────────────────┐   │
+│   │ BrowserManager (playwright-core): Chrome/Edge/Chromium, popups,  │   │
+│   │ dialogs, console/network buffers, downloads, persistent profile  │   │
+│   └──────────────────────────────────────────────────────────────────┘   │
+│                                                                          │
+│   Step Recorder (Markdown / Playwright Python / Helium)                  │
+│   API Script Recorder (legacy) · JSON Script Runner                      │
+└──────────────────────────────────────────────────────────────────────────┘
 ```
 
 **Key points:**
 
-- The 28 Language Model Tool classes are the core engine. They implement `vscode.LanguageModelTool`.
-- The file bridge handles 61 command names — 38 map to the 28 tool instances, plus 23 bridge-only commands for scrolling, recording, etc.
-- Commands like `scrollDown`, `doubleClick`, `rightClick`, `launchBrowser`, `getPageText`, `highlight` exist **only** in the file bridge — they have no LM tool equivalent because they are simple Playwright calls that don't need the full tool infrastructure.
-- The HTTP API server provides a third access path to the same tools via `POST /invoke`.
+- `src/bridge/tool-schemas.ts` is the single source of truth for tool names, descriptions and input schemas. `package.json` is generated from it (`npm run sync:tools`), and a test fails if the two drift.
+- `src/bridge/command-map.ts` maps every LM tool to a short bridge name (`explorer_click` → `click`) and keeps all the old bridge names (`typeText`, `scrollDown`, `getPageText`, `selectTab`, …) working by translating them into the new tools.
+- Read-only tools (snapshot, find, get, extract, tables, screenshots, waits, diagnostics) run without a confirmation prompt; state-changing tools show a confirmation describing the target.
 
 ---
 
@@ -80,8 +102,9 @@ Both approaches share the same Playwright-based browser engine. Whether Copilot 
 
 - **Node.js 18+** — check with `node --version`
 - **npm** — comes with Node.js
-- **Google Chrome or Microsoft Edge** — WebCure uses `playwright-core` which connects to your system browser (it does **not** download Chromium automatically)
-- **VS Code 1.95+** — for Language Model Tools support (requires Copilot)
+- **Google Chrome or Microsoft Edge** — WebCure uses `playwright-core` with your system browser by default. To use Playwright's bundled Chromium instead, run `npx playwright install chromium` and set `webcure.browser.channel` to `chromium`.
+- **VS Code 1.101+** with GitHub Copilot — for Language Model Tools and tool sets
+- **Python 3.9+** (optional) — for the Python client and generated test scripts (`pip install playwright` or `pip install helium`)
 
 ---
 
@@ -120,14 +143,14 @@ This runs `tsc` and outputs JavaScript to the `out/` directory.
 npm run package
 ```
 
-This produces `webcure-<version>.vsix` (e.g. `webcure-1.0.0.vsix`) in the project root. The version comes from `package.json`.
+This produces `webcure-<version>.vsix` (e.g. `webcure-1.1.0.vsix`) in the project root. The version comes from `package.json`.
 
 ### Step 5: Install in your editor
 
 **VS Code (command line):**
 
 ```bash
-code --install-extension webcure-1.0.0.vsix
+code --install-extension webcure-1.1.0.vsix
 ```
 
 **VS Code (graphical):**
@@ -136,13 +159,13 @@ code --install-extension webcure-1.0.0.vsix
 2. Press `Cmd+Shift+P` (macOS) or `Ctrl+Shift+P` (Windows/Linux)
 3. Type **Extensions: Install from VSIX...**
 4. Navigate to `~/Developer/webcure/`
-5. Select `webcure-1.0.0.vsix`
+5. Select `webcure-1.1.0.vsix`
 6. Restart VS Code when prompted
 
 **Cursor (command line):**
 
 ```bash
-cursor --install-extension webcure-1.0.0.vsix
+cursor --install-extension webcure-1.1.0.vsix
 ```
 
 **Cursor (graphical):**
@@ -150,314 +173,353 @@ cursor --install-extension webcure-1.0.0.vsix
 1. Open Cursor
 2. Press `Cmd+Shift+P`
 3. Type **Extensions: Install from VSIX...**
-4. Select `webcure-1.0.0.vsix`
+4. Select `webcure-1.1.0.vsix`
 5. Restart Cursor
 
 ### Step 6: Verify the installation
 
 1. Open the Command Palette: `Cmd+Shift+P`
 2. Type **WebCure**
-3. You should see all WebCure commands listed (Navigate to URL, Click Element, etc.)
+3. You should see the WebCure commands (Navigate to URL, Record Browser Session, Copy API Token, …)
+4. In a terminal at the workspace root: `node .webcure/cli.js status` should print the bridge status
 
 ---
 
 ## Quick Start: VS Code Copilot (Language Model Tools)
 
-Once the extension is installed and VS Code has restarted, the 28 `explorer_*` tools are automatically registered with VS Code's Language Model API. GitHub Copilot can use them directly in chat.
+Once the extension is installed, the 49 `explorer_*` tools are registered automatically (`onStartupFinished`). Copilot picks them up in Agent mode.
 
 **Example conversation:**
 
-> **You:** Navigate to https://example.com and take a screenshot  
-> **Copilot:** _(uses `explorer_navigate` then `explorer_take_screenshot` automatically)_  
-> Done — screenshot saved to `screenshot.png`
+> **You:** Open https://example.com, take a snapshot and click "More information"  
+> **Copilot:** _(uses `explorer_navigate`, `explorer_snapshot`, `explorer_click ref=e5`)_
 
-> **You:** Find the login form data, fill in the email and password fields  
-> **Copilot:** _(uses `explorer_snapshot`, `explorer_fill_form`)_
+> **You:** In Saviynt, go to Admin > Identity Repository > Users, search for "jdoe" and give me the result grid as a table  
+> **Copilot:** _(uses `explorer_open_menu`, `explorer_search`, `explorer_extract_table`)_
 
-You can also reference tools explicitly by typing `#` in chat:
+Reference a single tool with `#`, or a whole tool set:
 
 ```
 #explorer_navigate to https://news.ycombinator.com
-#explorer_snapshot to see the page structure
-#explorer_click on "new" link
+#webcureRead what does the current page show?
+#webcure log in with the saved "saviynt-dev" session and open the Users page
 ```
 
-**No configuration required.** The tools are available as soon as the extension activates (`onStartupFinished`).
+| Tool set       | Contents                                                                                                   |
+| -------------- | ---------------------------------------------------------------------------------------------------------- |
+| `#webcure`     | All 49 tools                                                                                               |
+| `#webcureRead` | Read-only inspection: snapshot, find, get, extract, extract_table, page_info, frames, screenshot, console/network messages, scrape_menu, scrape_page, assert, wait_for, wait_idle |
+
+Tools that change state (clicks, typing, navigation, evaluate, storage, sessions, …) show a confirmation describing what they will do (e.g. *Click button "Save"*), which you can allow once or always. Read-only tools run without prompting.
 
 ---
 
-## Quick Start: Cursor / AI Agents (File Bridge + CLI)
+## Quick Start: Terminal Agents (File Bridge + CLI)
 
-When the extension activates, it creates a `.webcure/` directory in your workspace root containing:
+When the extension activates it creates the bridge folder (default `<workspace>/.webcure/`, configurable with `webcure.bridge.folder`):
 
-- `cli.js` — CLI helper that writes `input.json` and polls for `output.json`
-- `input.json` — Written by the agent, read by the extension
-- `output.json` — Written by the extension, read by the agent
+| Path                   | Purpose                                                                 |
+| ---------------------- | ----------------------------------------------------------------------- |
+| `cli.js`               | The CLI (kept in sync with `src/bridge/cli-template.js`)                |
+| `requests/`            | One `<id>.json` per request written by clients                          |
+| `responses/`           | One `<id>.json` per result written by the extension                     |
+| `bridge.json`          | Heartbeat: protocol version, pid, workspace, last beat                  |
+| `api-token`, `api-port`| HTTP API token (mode 0600) and the port actually bound                  |
+| `sessions/`            | Saved login sessions (`explorer_session`)                               |
+| `traces/`              | Exported tool-call traces (`explorer_trace`)                            |
+| `artifacts/`           | Default location for screenshots, PDFs and tables                       |
 
-### How It Works
+### How It Works (protocol v2)
 
-1. Agent runs: `node .webcure/cli.js navigate url=https://example.com`
-2. `cli.js` writes `{"command": "navigate", "args": {"url": "https://example.com"}}` to `.webcure/input.json`
-3. The extension detects the file via `fs.watch`, executes the command, writes the result to `.webcure/output.json`, and deletes `input.json`
-4. `cli.js` polls for `output.json`, reads it, prints the result, and deletes it
+1. The agent runs `node .webcure/cli.js click role=button name=Save`.
+2. `cli.js` checks the heartbeat in `bridge.json` (exits with code 3 within ~3 s if VS Code isn't running), then atomically writes `requests/<id>.json`.
+3. The extension runs requests one at a time in arrival order and writes `responses/<id>.json` atomically.
+4. `cli.js` reads and deletes its own response, prints it and sets the exit code.
+
+Several agents or terminals can call the CLI at the same time — each request has its own file. The old single-slot `input.json` → `output.json` protocol is still accepted for existing scripts.
 
 ### CLI Examples
 
 ```bash
-# Launch a browser and navigate
-node .webcure/cli.js launchBrowser url=https://example.com
+# State without launching anything
+node .webcure/cli.js status
+node .webcure/cli.js pageInfo
 
-# Click by visible text
-node .webcure/cli.js click target="Sign In"
+# Navigate and look at the page
+node .webcure/cli.js navigate url=https://example.com
+node .webcure/cli.js snapshot interactiveOnly=true --text
 
-# Click with spatial targeting (click "Edit" below "Profile")
-node .webcure/cli.js click target="Edit" below="Profile"
+# Act with refs from the snapshot, or with semantic targets
+node .webcure/cli.js click ref=e12
+node .webcure/cli.js click role=button name="Sign in"
+node .webcure/cli.js type label=Username value=admin
+node .webcure/cli.js type label=Password value="$PASSWORD" submit=true
+node .webcure/cli.js click text=Edit below="Profile"
 
-# Type into a field
-node .webcure/cli.js typeText text="hello" into="Search"
+# Read values and verify
+node .webcure/cli.js get testId=status property=text
+node .webcure/cli.js assert kind=text testId=status expected="Welcome"
+node .webcure/cli.js extractTable format=csv outputPath=users.csv
 
-# Take an accessibility snapshot (assigns refs e1, e2, ...)
-node .webcure/cli.js snapshot
+# Nested input as JSON
+node .webcure/cli.js fillForm --input='{"fields":[{"label":"Email","value":"a@b.c"},{"label":"Remember me","value":true}]}'
+node .webcure/cli.js batch --input='{"steps":[{"tool":"navigate","args":{"url":"https://example.com"}},{"tool":"snapshot"}]}'
 
-# Find an element (returns a ref for later use)
-node .webcure/cli.js find text="Submit"
-
-# Interact using a ref from snapshot or find
-node .webcure/cli.js interact action=click ref=e3
-
-# Fill a form using refs
-node .webcure/cli.js fillForm 'fields=[{"name":"Email","type":"textbox","ref":"e3","value":"test@example.com"}]'
-
-# Scroll the page
-node .webcure/cli.js scrollDown pixels=500
-
-# Take a screenshot
-node .webcure/cli.js screenshot filename=result.png
-
-# Get page text content
-node .webcure/cli.js getPageText
-
-# Scrape menu structure
-node .webcure/cli.js scrapeMenu
-
-# Scrape page structure (forms, tables)
-node .webcure/cli.js scrapePage
-
-# Close the browser
-node .webcure/cli.js closeBrowser
-
-# See all available commands
+# Help and tool list
 node .webcure/cli.js help
+node .webcure/cli.js tools --text
 ```
 
-### Can LM Tools Be Used Through input.json?
+**Exit codes:** `0` success · `1` the tool reported an error (`ok:false`) · `2` usage error / timeout · `3` WebCure is not running (no heartbeat).
 
-**Yes.** The file bridge routes commands to the same 28 tool instances that Copilot uses. When you run `node .webcure/cli.js navigate url=...`, the bridge internally calls `NavigateTool.invoke()` — the exact same code path as when Copilot uses `explorer_navigate`. The bridge command names are just friendlier aliases (e.g., `navigate` instead of `explorer_navigate`, `click` instead of `explorer_click`).
+---
+
+## Targeting Elements
+
+Every element tool (click, hover, type, select, get, assert, extract_table, …) accepts the same target fields. Use the first one that fits:
+
+| Field                      | Example                                   | Notes                                                         |
+| -------------------------- | ----------------------------------------- | ------------------------------------------------------------- |
+| `ref`                      | `ref=e12`                                 | From `explorer_snapshot` / `explorer_find`. Most reliable.    |
+| `role` + `name`            | `role=button name="Save"`                 | ARIA role and accessible name                                 |
+| `label`                    | `label="First Name"`                      | Form fields by label (also `aria-label`)                      |
+| `text`                     | `text="Import/Export"`                    | Visible text                                                  |
+| `placeholder`              | `placeholder="Search"`                    |                                                               |
+| `testId`                   | `testId=status`                           | `data-testid`                                                 |
+| `selector`                 | `selector="#user"` / `selector="//td[2]"` | CSS or XPath                                                  |
+
+Modifiers: `exact=true` (exact text match), `nth=<n>` (0-based when several match), `frame=<name|url|css>` (inside an iframe — see `explorer_frames`), `within=<css>` (inside a container such as a dialog), and positional `near`, `above`, `below`, `toLeftOf`, `toRightOf` (`click text=Edit toRightOf="jdoe"`).
+
+If a target matches several elements the tool fails with `AMBIGUOUS` (listing the matches) instead of clicking the wrong one — add `nth`, `exact=true` or a more specific target, or use a `ref`. The legacy `element` field (a human-readable description) is still accepted and is used in confirmation messages.
+
+---
+
+## Results and Errors
+
+Every surface returns the same result shape:
+
+```json
+{ "ok": false, "text": "No element matches label \"Usrname\".", "error": { "code": "NOT_FOUND", "message": "…", "hint": "Take explorer_snapshot and use a ref, or try text=/role=." }, "data": null, "durationMs": 412 }
+```
+
+| Code               | Meaning                                                             |
+| ------------------ | ------------------------------------------------------------------- |
+| `NOT_FOUND`        | Nothing matches the target                                          |
+| `AMBIGUOUS`        | Several elements match — candidates are listed                      |
+| `NOT_VISIBLE`      | Element exists but is hidden                                        |
+| `DISABLED`         | Element is disabled                                                 |
+| `TIMEOUT`          | Wait or action timed out                                            |
+| `ASSERTION_FAILED` | `explorer_assert` failed — the actual value is included             |
+| `INVALID_ARGS`     | Missing/invalid input                                               |
+| `NO_BROWSER`       | Tool needs an open page                                             |
+| `UNKNOWN_COMMAND`  | Unknown tool/bridge name                                            |
+| `CANCELLED`        | Cancelled by the user                                               |
+| `INTERNAL`         | Anything else                                                       |
+
+Long outputs (snapshots, scrapes) are truncated at `webcure.maxOutputChars` with a hint on how to narrow them.
 
 ---
 
 ## Language Model Tools Reference
 
-These 28 tools are registered with VS Code's `vscode.lm.registerTool()` API. Copilot invokes them automatically based on user requests.
+The **Bridge** column is the short name used by the CLI, the API and the Python client. **RO** marks read-only tools.
 
-| Tool Name                   | Display Name           | Description                                                            |
-| --------------------------- | ---------------------- | ---------------------------------------------------------------------- |
-| `explorer_navigate`         | Navigate to URL        | Open a URL in the browser                                              |
-| `explorer_resize`           | Resize Window          | Resize viewport (preset `fullscreen` or custom width/height)           |
-| `explorer_extract`          | Extract Content        | Extract visible text from the page or a CSS selector                   |
-| `explorer_click`            | Click Element          | Click by ref, text, or selector with spatial targeting                 |
-| `explorer_hover`            | Hover Element          | Hover over an element                                                  |
-| `explorer_type`             | Type Text              | Type into an input field                                               |
-| `explorer_type_from_file`   | Type Text from File    | Type large text content from a file into an input                      |
-| `explorer_wait_for`         | Wait For               | Wait for text to appear/disappear or a fixed time                      |
-| `explorer_wait_for_element` | Wait For Element       | Wait for an element to be visible/hidden/attached/detached             |
-| `explorer_select_option`    | Select Option          | Pick a value from a dropdown                                           |
-| `explorer_fill_form`        | Fill Form              | Fill multiple form fields using refs from snapshot                     |
-| `explorer_take_screenshot`  | Take Screenshot        | Capture screenshot (full page or specific element)                     |
-| `explorer_close`            | Close Browser          | Close the page and release resources                                   |
-| `explorer_console_messages` | Get Console Messages   | Return recent browser console messages                                 |
-| `explorer_drag`             | Drag And Drop          | Drag from one element to another using refs                            |
-| `explorer_evaluate`         | Evaluate Script        | Run JavaScript in the page context                                     |
-| `explorer_file_upload`      | Upload File            | Upload files via file input or file chooser                            |
-| `explorer_handle_dialog`    | Handle Dialog          | Accept or dismiss alert/confirm/prompt dialogs                         |
-| `explorer_navigate_back`    | Navigate Back          | Go back in browser history                                             |
-| `explorer_network_requests` | Get Network Requests   | Return observed network requests                                       |
-| `explorer_press_key`        | Press Key              | Press a keyboard key (Enter, Tab, etc.)                                |
-| `explorer_snapshot`         | Accessibility Snapshot | Capture accessibility tree with element refs (e1, e2, ...)             |
-| `explorer_tabs`             | Manage Tabs            | List, create, close, or select browser tabs                            |
-| `explorer_install`          | Install Browser        | No-op (uses system Chrome/Edge)                                        |
-| `explorer_find`             | Find Element           | Find elements by text, position, or selector — returns a ref           |
-| `explorer_interact`         | Interact with Element  | Multi-action: click, type, hover, clear, select, focus, check, uncheck |
-| `explorer_scrape_menu`      | Scrape Menu Structure  | Extract hierarchical navigation menus as JSON                          |
-| `explorer_scrape_page`      | Scrape Page Content    | Extract forms, tables, and filters as structured JSON                  |
+### Browser & navigation
 
----
+| Tool                     | Bridge          | Description                                                                 |
+| ------------------------ | --------------- | --------------------------------------------------------------------------- |
+| `explorer_navigate`      | `navigate`      | Open a URL (optionally in a new tab), or `action=back/forward/reload`       |
+| `explorer_navigate_back` | `navigateBack`  | Go back                                                                     |
+| `explorer_tabs`          | `tabs`          | List / new / select / close tabs; popups opened by the app show up here     |
+| `explorer_resize`        | `resize`        | Width/height or preset `desktop` (1440×900), `tablet` (820×1180), `mobile` (390×844), `fullscreen` |
+| `explorer_close`         | `close`         | Close the browser                                                           |
+| `explorer_install`       | `install`       | Check the configured browser and how to install it                          |
 
-## File Bridge Commands Reference
+### Acting on the page
 
-The file bridge accepts all of the above tool commands (by alias) **plus** additional bridge-only commands:
+| Tool                      | Bridge          | Description                                                                           |
+| ------------------------- | --------------- | ------------------------------------------------------------------------------------- |
+| `explorer_click`          | `click`         | Click (`double`, `button=right`, `modifiers`)                                         |
+| `explorer_hover`          | `hover`         | Hover                                                                                 |
+| `explorer_type`           | `type`          | Type into a field (`submit`, `slowly`, `append`)                                      |
+| `explorer_type_from_file` | `typeFromFile`  | Type the contents of a file                                                           |
+| `explorer_press_key`      | `pressKey`      | Key or chord (`Enter`, `Control+A`), optionally on a target                           |
+| `explorer_select_option`  | `select`        | Native `<select>` and custom comboboxes (MUI / Saviynt dropdowns)                     |
+| `explorer_fill_form`      | `fillForm`      | Fill many fields; field type is inferred (textbox, checkbox, radio, combobox, slider) |
+| `explorer_drag`           | `drag`          | Drag source onto target                                                               |
+| `explorer_file_upload`    | `fileUpload`    | Upload files via a file input or a styled "Browse" button                             |
+| `explorer_handle_dialog`  | `handleDialog`  | Pre-arm the answer for the next alert/confirm/prompt and show the last dialog         |
+| `explorer_interact`       | `interact`      | Generic action (click, type, hover, clear, select, check, uncheck, press, focus)      |
+| `explorer_scroll`         | `scroll`        | Scroll page or container, `to=top/bottom`, or scroll an element into view             |
+| `explorer_mouse`          | `mouse`         | Low-level mouse at x/y (canvas, maps)                                                 |
 
-### Commands That Map to LM Tools
+### Reading the page
 
-These bridge commands invoke the same tool code as the LM tools:
+| Tool                       | Bridge          | RO | Description                                                                        |
+| -------------------------- | --------------- | -- | ---------------------------------------------------------------------------------- |
+| `explorer_snapshot`        | `snapshot`      | ✓  | Accessibility tree with `[ref=eN]`; `interactiveOnly`, `within=<text>`, `maxDepth` |
+| `explorer_find`            | `find`          | ✓  | Find matching elements and get refs                                                |
+| `explorer_get`             | `get`           | ✓  | text, value, attribute, visible, enabled, checked, count, bbox, html …             |
+| `explorer_extract`         | `extract`       | ✓  | Visible text of the page or an element (`maxLength`, default 8000)                 |
+| `explorer_extract_table`   | `extractTable`  | ✓  | HTML table / ARIA grid / MUI DataGrid → Markdown, CSV or JSON; `outputPath`        |
+| `explorer_take_screenshot` | `screenshot`    | ✓  | Viewport, full page or element                                                     |
+| `explorer_page_info`       | `pageInfo`      | ✓  | URL, title, tabs, frames, dialogs, errors, downloads, recording state — never launches a browser |
+| `explorer_frames`          | `frames`        | ✓  | List iframes for use with `frame=`                                                 |
+| `explorer_highlight`       | `highlight`     | ✓  | Outline an element (for humans watching)                                           |
+| `explorer_pdf`             | `pdf`           | ✓  | Save as PDF (headless Chromium only)                                               |
+| `explorer_scrape_menu`     | `scrapeMenu`    | ✓  | Navigation menu tree as JSON                                                       |
+| `explorer_scrape_page`     | `scrapePage`    | ✓  | Forms, tables and filters as JSON                                                  |
 
-| Bridge Command      | Maps To LM Tool                | Notes                                       |
-| ------------------- | ------------------------------ | ------------------------------------------- |
-| `navigate`          | `explorer_navigate`            | `url` arg (or `target` as alias)            |
-| `click`             | `explorer_click`               | `target` arg maps to `text`                 |
-| `hover`             | `explorer_hover`               | Same spatial targeting (above, below, etc.) |
-| `typeText`          | `explorer_type`                | `into` arg maps to field identifier         |
-| `typeFromFile`      | `explorer_type_from_file`      |                                             |
-| `pressKey`          | `explorer_press_key`           | `key` or `target` arg                       |
-| `selectOption`      | `explorer_select_option`       | `comboBox` + `value` args                   |
-| `fillForm`          | `explorer_fill_form`           |                                             |
-| `screenshot`        | `explorer_take_screenshot`     | `filename` or `outputPath` args             |
-| `consoleMessages`   | `explorer_console_messages`    |                                             |
-| `networkRequests`   | `explorer_network_requests`    |                                             |
-| `handleDialog`      | `explorer_handle_dialog`       |                                             |
-| `uploadFile`        | `explorer_file_upload`         |                                             |
-| `evaluate`          | `explorer_evaluate`            | `expression` arg maps to `function`         |
-| `navigateBack`      | `explorer_navigate_back`       |                                             |
-| `goBack`            | `explorer_navigate_back`       | Alias for `navigateBack`                    |
-| `snapshot`          | `explorer_snapshot`            |                                             |
-| `find`              | `explorer_find`                |                                             |
-| `interact`          | `explorer_interact`            |                                             |
-| `scrapeMenu`        | `explorer_scrape_menu`         |                                             |
-| `scrapePage`        | `explorer_scrape_page`         |                                             |
-| `drag` / `dragTo`   | `explorer_drag`                | `source` + `target` args                    |
-| `close`             | `explorer_close`               |                                             |
-| `closeBrowser`      | `explorer_close`               | Alias                                       |
-| `tabs`              | `explorer_tabs`                |                                             |
-| `listTabs`          | `explorer_tabs` (list)         |                                             |
-| `newTab`            | `explorer_tabs` (new)          |                                             |
-| `closeTab`          | `explorer_tabs` (close)        |                                             |
-| `selectTab`         | `explorer_tabs` (select)       |                                             |
-| `waitForText`       | `explorer_wait_for`            |                                             |
-| `waitForElement`    | `explorer_wait_for_element`    |                                             |
-| `wait`              | `explorer_wait_for`            | `ms` or `time` arg                          |
-| `resize`            | `explorer_resize`              |                                             |
-| `resizeBrowser`     | `explorer_resize`              | Alias                                       |
-| `fullscreenBrowser` | `explorer_resize` (fullscreen) |                                             |
-| `extract`           | `explorer_extract`             |                                             |
+### Waiting & verifying
 
-### Bridge-Only Commands (No LM Tool Equivalent)
+| Tool                         | Bridge            | Description                                                                         |
+| ---------------------------- | ----------------- | ----------------------------------------------------------------------------------- |
+| `explorer_wait_for`          | `waitFor`         | Text appears/disappears, URL (substring or `*` glob), load state, or `time` (≤300 s) |
+| `explorer_wait_for_element`  | `waitForElement`  | Element visible / hidden / attached / detached                                      |
+| `explorer_wait_idle`         | `waitIdle`        | Spinners gone and XHR/fetch quiet (profile-aware)                                   |
+| `explorer_wait_for_response` | `waitForResponse` | Wait for a response whose URL matches (substring, glob or `/regex/`)                |
+| `explorer_assert`            | `assert`          | visible, hidden, text, value, checked, unchecked, enabled, disabled, count, attribute, title, url, pageContains (`match=contains/exact/regex`) |
 
-These commands exist only in the file bridge and are implemented directly against `BrowserManager` / Playwright:
+### Diagnostics & state
 
-| Bridge Command         | Description                                                |
-| ---------------------- | ---------------------------------------------------------- |
-| `launchBrowser`        | Open a browser window (optionally navigate to a URL)       |
-| `scrollDown`           | Scroll down (default 500px, configurable via `pixels` arg) |
-| `scrollUp`             | Scroll up                                                  |
-| `scrollRight`          | Scroll right (default 300px)                               |
-| `scrollLeft`           | Scroll left                                                |
-| `doubleClick`          | Double-click an element by text or ref                     |
-| `rightClick`           | Right-click an element by text or ref                      |
-| `refresh`              | Reload the current page                                    |
-| `goForward`            | Go forward in browser history                              |
-| `switchWindow`         | Switch to a tab by title match                             |
-| `getPageInfo`          | Get current URL and page title                             |
-| `getPageContent`       | Get raw HTML content (truncated to 50KB)                   |
-| `getPageText`          | Get visible text content (truncated to 50KB)               |
-| `getAccessibilityTree` | Get accessibility tree (delegates to snapshot tool)        |
-| `highlight`            | Visually outline an element on the page                    |
-| `getDialogText`        | Get text from the current dialog                           |
-| `startRecording`       | Begin recording API-based actions (legacy)                 |
-| `stopRecording`        | Stop API recording and return generated Python script      |
-| `startStepRecorder`    | Start browser session recording (optionally with `url`)    |
-| `stopStepRecorder`     | Stop browser session and generate output                   |
-| `restartExtensionHost` | Restart VS Code extension host (useful after VSIX install) |
-| `runScript`            | Execute a JSON automation script                           |
+| Tool                        | Bridge            | RO | Description                                                         |
+| --------------------------- | ----------------- | -- | ------------------------------------------------------------------- |
+| `explorer_console_messages` | `consoleMessages` | ✓  | Console output (`onlyErrors`, `limit`)                              |
+| `explorer_network_requests` | `networkRequests` | ✓  | Recent requests with ids (`filter`, `onlyFailed`, `limit`)          |
+| `explorer_network_request`  | `networkRequest`  | ✓  | Headers and body of one request                                     |
+| `explorer_downloads`        | `downloads`       | ✓  | List downloads, wait for one, or get the last                       |
+| `explorer_evaluate`         | `evaluate`        |    | Run JavaScript (can be disabled with `webcure.allowEvaluate`)       |
+| `explorer_session`          | `session`         |    | Save / load / list / delete login sessions                          |
+| `explorer_storage`          | `storage`         |    | Get/set/clear cookies, localStorage, sessionStorage                 |
+| `explorer_emulate`          | `emulate`         |    | Color scheme, print media, reduced motion, offline, geolocation, extra headers (`'reset'` to clear) |
+
+### App-aware (Saviynt and similar)
+
+| Tool                 | Bridge     | Description                                                                  |
+| -------------------- | ---------- | ---------------------------------------------------------------------------- |
+| `explorer_open_menu` | `openMenu` | Walk a menu path: `"Admin > Identity Repository > Users"` (also `›`, `»`, or `" / "`) |
+| `explorer_search`    | `search`   | Fill the page's search box, submit (`enter`/`button`/`none`) and wait idle   |
+
+### Recording & automation
+
+| Tool             | Bridge   | Description                                                                       |
+| ---------------- | -------- | --------------------------------------------------------------------------------- |
+| `explorer_record`| `record` | Start/stop/status of the step recorder (`markdown`, `python`, `both`, `helium`)   |
+| `explorer_trace` | `trace`  | Record WebCure tool calls; export as Markdown, JSON or replayable Python          |
+| `explorer_batch` | `batch`  | Run several tool calls in one request (`continueOnError` per step)                |
 
 ---
 
-## How LM Tools and Bridge Commands Relate
+## Working with Saviynt
 
-**Are the commands duplicated?**
+The `webcure.profile` setting (`auto` by default) selects a site profile. In `auto` mode the **Saviynt** profile is used for URLs matching `saviyntcloud.com`, `saviynt.com` or `/ECM/`; everything else uses the **generic** profile. A profile tells the app-aware tools where menus, grids, search boxes and loading indicators are:
 
-No. There is one set of 28 tool classes (in `tools.ts`). The LM tool registration and the bridge both point to the same instances:
+- `explorer_open_menu` — clicks each level of a menu path, waiting for the app to settle between levels.
+- `explorer_search` — finds the grid's search box (`.dataTables_filter input`, MUI search, `placeholder*=Search`, …), types the query, submits and waits for the grid to refresh.
+- `explorer_wait_idle` — waits until MUI progress bars, `.blockUI`, `#loading`, DataTables "processing" overlays and pending XHR/fetch are gone.
+- `explorer_extract_table` — prefers MUI DataGrid / DataTables and returns rows with real column headers.
 
-- **LM Path:** Copilot → `vscode.lm.registerTool('explorer_navigate', NavigateTool)` → `NavigateTool.invoke()`
-- **Bridge Path:** CLI → `input.json` → bridge → `BRIDGE_TO_TOOL['navigate'] → toolInstances.navigate.invoke()`
+Typical flow:
 
-The bridge adds **convenience aliases** (e.g., `goBack` → `navigateBack`, `closeBrowser` → `close`) and **bridge-only commands** (scrolling, page info, recording) that don't need the full LM tool interface.
+```bash
+node .webcure/cli.js session action=load name=saviynt-dev        # restore SSO cookies
+node .webcure/cli.js openMenu path="Admin > Identity Repository > Users"
+node .webcure/cli.js search query=jdoe
+node .webcure/cli.js extractTable format=markdown --text
+```
 
-The Command Palette exposes 41 VS Code commands total. Of these, 27 (e.g., `webcure.testNavigate`) are **test harnesses** — they prompt for input via `vscode.window.showInputBox` and invoke the same tool instances, displaying results in the Output panel. The remaining commands handle recording, assertions, the API server, and script execution.
+## Login Sessions
+
+`explorer_session action=save name=<name>` stores the browser's cookies and localStorage (Playwright storage state) in `.webcure/sessions/<name>.json` (mode 0600). `action=load` relaunches the browser context with that state and reopens `url` (or the page you were on); `list` and `delete` manage saved sessions. Session files contain credentials — don't commit them.
+
+Alternatively set `webcure.browser.userDataDir` (e.g. `~/.webcure/profile`) to keep a persistent browser profile so SSO survives restarts.
+
+## Tracing and Batching
+
+- **Trace:** `trace action=start`, do the work, then `trace action=export format=python` writes `.webcure/traces/trace-<time>.py` — a Playwright script reproducing the tool calls. Passwords and other secrets are redacted (`********`) in every trace format.
+- **Batch:** `explorer_batch` runs many steps in one call (less round-tripping for agents). It stops at the first failure unless the step sets `continueOnError`; the result's `data.results` has per-step outcomes and `ok` is false if any required step failed.
+
+---
+
+## CLI and File Bridge Reference
+
+```
+node .webcure/cli.js <command> [key=value ...] [--input='<json>'] [--text] [--timeout=<ms>]
+```
+
+- `key=value` values are parsed: `true`/`false`/`null`, numbers and JSON (`[...]`, `{...}`). Text-like keys (`text`, `value`, `name`, `label`, `url`, `selector`, `expected`, …) always stay strings.
+- `--input` merges a JSON object into the arguments (for nested structures).
+- `--text` prints only the text result; otherwise the full JSON result is printed.
+- `--timeout` defaults to `max(60000, timeout + 15000)` ms; `batch`, `run` and `runScript` default to 10 minutes.
+- `status` reports whether the bridge is listening; `tools` lists every command with its LM tool name.
+
+Each LM tool has a bridge name (see the tables above). All **legacy bridge commands keep working** and are translated into the new tools:
+
+| Legacy command                                          | Now handled by                                   |
+| ------------------------------------------------------- | ------------------------------------------------ |
+| `typeText text=… into=…`                                | `type label/text=… value=…`                      |
+| `selectOption comboBox=… value=…`                       | `select … values=[…]`                            |
+| `scrollDown/Up/Left/Right pixels=…`                     | `scroll direction=… amount=…`                    |
+| `doubleClick`, `rightClick`                             | `click double=true` / `click button=right`       |
+| `refresh`, `reload`, `goForward`                        | `navigate action=reload/forward`                 |
+| `goBack`                                                | `navigateBack`                                   |
+| `closeBrowser`                                          | `close`                                          |
+| `listTabs`, `newTab`, `closeTab`, `selectTab`, `switchWindow` | `tabs action=…`                            |
+| `getPageInfo`, `getAccessibilityTree`                   | `pageInfo`, `snapshot`                           |
+| `waitForText`, `wait`                                   | `waitFor`                                        |
+| `resizeBrowser`, `fullscreenBrowser`                    | `resize`                                         |
+| `uploadFile`, `setDialogAction`                         | `fileUpload`, `handleDialog`                     |
+| `scrollToTop`, `scrollToBottom`                         | `scroll to=top/bottom`                           |
+| `startStepRecorder`, `stopStepRecorder`                 | `record action=start/stop`                       |
+
+Bridge-only commands: `launchBrowser [url=…]`, `getPageText` / `getPageContent` (raw text/HTML, `maxLength` default 50000), `getDialogText`, `startRecording` / `stopRecording` (legacy API script recorder), `runScript file=…` (JSON script runner), `restartExtensionHost`, `ping`, `status`, `tools` (`listTools`), `help`.
 
 ---
 
 ## VS Code Commands (Command Palette)
 
-All commands are accessible via `Cmd+Shift+P` (macOS) / `Ctrl+Shift+P` (Windows/Linux) under the **WebCure** category:
+All commands are under the **WebCure** category (`Cmd+Shift+P` / `Ctrl+Shift+P`):
 
-| Command                             | What it does                                                   |
-| ----------------------------------- | -------------------------------------------------------------- |
-| WebCure: Navigate to URL            | Prompts for a URL and navigates                                |
-| WebCure: Click Element              | Prompts for text/selector and clicks                           |
-| WebCure: Hover Element              | Hover over an element                                          |
-| WebCure: Type Text                  | Type into a field                                              |
-| WebCure: Type Text from File        | Type file contents into a field                                |
-| WebCure: Press Key                  | Press a keyboard key                                           |
-| WebCure: Take Screenshot            | Save a screenshot                                              |
-| WebCure: Take Snapshot              | Capture accessibility tree with refs                           |
-| WebCure: Find Element               | Find element by text/selector                                  |
-| WebCure: Interact with Element      | Multi-action on an element by ref                              |
-| WebCure: Select Option              | Pick a dropdown value                                          |
-| WebCure: Fill Form                  | Fill multiple form fields                                      |
-| WebCure: Drag Element               | Drag and drop                                                  |
-| WebCure: Evaluate JavaScript        | Run JS in page context                                         |
-| WebCure: Extract Text Content       | Extract visible text                                           |
-| WebCure: Wait For Text              | Wait for text on page                                          |
-| WebCure: Wait For Element           | Wait for element state                                         |
-| WebCure: Resize Browser Window      | Resize viewport                                                |
-| WebCure: Navigate Back              | Go back in history                                             |
-| WebCure: Manage Tabs                | List/create/close/select tabs                                  |
-| WebCure: Close Browser              | Close the browser                                              |
-| WebCure: Get Console Messages       | Show browser console output                                    |
-| WebCure: Get Network Requests       | Show observed network requests                                 |
-| WebCure: Handle Dialog              | Accept/dismiss a dialog                                        |
-| WebCure: Upload File                | Upload files                                                   |
-| WebCure: Scrape Menu/Navigation     | Extract menu structure                                         |
-| WebCure: Scrape Page Structure      | Extract forms/tables                                           |
-| WebCure: Tools Menu                 | Quick-pick menu of all tools                                   |
-| WebCure: Start API Server           | Start the HTTP API on port 5678                                |
-| WebCure: Stop API Server            | Stop the HTTP API                                              |
-| WebCure: Record API Script (Legacy) | Begin recording API-based browser actions                      |
-| WebCure: Stop API Script Recording  | Stop and generate Python script                                |
-| WebCure: Record Browser Session     | Start session recording (choose output)                        |
-| WebCure: Stop Browser Session       | Stop session recording and save output                         |
-| WebCure: Insert Wait Step           | Insert a timed pause at a specific point                       |
-| WebCure: Assert: Element            | Pick assertion type, then click target element (`Cmd+Shift+A`) |
-| WebCure: Assert: Page Title         | Assert current page title matches                              |
-| WebCure: Assert: Page URL           | Assert current page URL (exact or contains)                    |
-| WebCure: Assert: Element Count      | Click element, then assert how many matching elements exist    |
-| WebCure: Assert: Full Page Snapshot | Assert page body contains specific text                        |
-| WebCure: Run Script                 | Execute a JSON automation script                               |
+| Command                                     | What it does                                                    |
+| ------------------------------------------- | --------------------------------------------------------------- |
+| Navigate to URL, Click Element, Type Text … | Test harnesses for each core tool: prompt for input, show the result in the **WebCure Tools** output |
+| Open Menu, Extract Table, Assert, Session (save/load) | Test harnesses for the new app-aware tools            |
+| Tools Menu                                  | Quick-pick of all test harnesses                                |
+| Start API Server / Stop API Server          | Control the HTTP API                                            |
+| Copy API Token                              | Copy the API token to the clipboard                             |
+| Record API Script (Legacy) / Stop API Script Recording | Legacy recorder                                       |
+| Record Browser Session / Stop Browser Session | Step recorder                                                 |
+| Insert Wait Step                            | Insert a timed pause while recording                            |
+| Assert: Element (`Cmd+Shift+A`)             | Pick an assertion type, then click the element                  |
+| Assert: Page Title / Page URL / Element Count / Full Page Snapshot | Page-level assertions while recording    |
+| Run Script                                  | Execute a JSON automation script                                |
+
+Stop, Insert Wait Step and the Assert commands are only shown (and `Cmd+Shift+A` only active) while the step recorder is running (`webcure.stepRecording` context key); `webcure.recording` is true while either recorder runs.
 
 ---
 
 ## HTTP API Server
 
-WebCure includes an HTTP API server for programmatic access from external scripts or tools.
+Enable with `webcure.api.enabled: true` or run **WebCure: Start API Server**.
 
-**Enable via settings** (`webcure.api.enabled: true`) or start manually:
+**Security model:**
 
-- `Cmd+Shift+P` → **WebCure: Start API Server**
-
-**Endpoints:**
+- Binds to loopback only (`127.0.0.1` / `::1`); other hosts in `webcure.api.host` are refused. The `Host` header must be a loopback name (DNS-rebinding protection).
+- Requests carrying an `Origin` header are rejected, so web pages can't call it.
+- Every endpoint except `/health` needs the token from `.webcure/api-token` (random 256-bit token created on first use with mode 0600; delete the file to rotate it). Send it as `Authorization: Bearer <token>` or `X-WebCure-Token: <token>`. **WebCure: Copy API Token** copies it.
+- If the port is busy the next free port is used; the bound port is written to `.webcure/api-port`.
 
 ```bash
-# Invoke any command
-curl -X POST http://localhost:5678/invoke \
-  -H "Content-Type: application/json" \
-  -d '{"command": "navigate", "args": {"url": "https://example.com"}}'
+TOKEN=$(cat .webcure/api-token); PORT=$(cat .webcure/api-port)
 
-# List available tools
-curl http://localhost:5678/tools
-
-# Health check
-curl http://localhost:5678/health
+curl -s http://127.0.0.1:$PORT/health                       # no token needed
+curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:$PORT/tools
+curl -s -X POST http://127.0.0.1:$PORT/invoke \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"tool": "navigate", "params": {"url": "https://example.com"}}'
 ```
+
+The body accepts `tool` or `command`, and `params` or `args`. The response is the standard result plus the legacy fields `success` and `output`. Unknown tools and invalid arguments return HTTP 400, missing/wrong tokens 401, disallowed hosts/origins 403.
 
 ---
 
@@ -497,7 +559,7 @@ Command Palette → **WebCure: Record Browser Session** presents a mode picker:
 | Select a dropdown option | `Selected menu item 'Orange'`                          | Deferred pointerdown for Radix Select     |
 | Change a `<select>`      | `Selected 'Active' from 'Status'`                      | Taken after change                        |
 | Type into a field        | `Typed 'admin' into 'Username'`                        | Taken immediately (shows the typed value) |
-| Type a password          | `Typed '********' into 'Password'`                     | Password value is masked                  |
+| Type a password          | `Typed '********' into 'Password'`                     | Value is masked (see [Secrets](#secrets-in-recordings)) |
 | Press Enter              | `Pressed 'Enter' on 'Search'`                          | Taken after the page reacts               |
 | Upload a file            | `Uploaded file to 'Resume'` (path captured via dialog) | Taken after file selected                 |
 | Navigate to URL          | `Performed 'navigate' on 'Navigated to https://...'`   | Taken after page load                     |
@@ -589,7 +651,7 @@ pip install helium
 python3 test_recording.py
 ```
 
-The script launches Chrome (visible, non-headless), replays each step, prints ✅/❌ per-step results to the terminal, writes a `test_results_*.log` file, and exits with code `1` if any step failed — the same pass/fail logging and assertion support as the Playwright output.
+The script launches Chrome (visible by default; set `HEADLESS=1` for headless), replays each step, prints ✅/❌ per-step results to the terminal, writes a `test_results_*.log` file, and exits with code `1` if any step failed — the same pass/fail logging and assertion support as the Playwright output.
 
 ### Assertions
 
@@ -679,6 +741,31 @@ assert_element_count(page, [
 ], 2)
 ```
 
+### Running Generated Playwright Scripts
+
+```bash
+pip install playwright
+python3 test_recording.py                         # visible system Chrome
+HEADLESS=1 python3 test_recording.py              # headless
+BROWSER_CHANNEL=msedge python3 test_recording.py  # Edge
+BROWSER_CHANNEL= python3 test_recording.py        # Playwright's bundled Chromium (playwright install chromium)
+```
+
+Step descriptions are escaped safely (quotes, backslashes, newlines), the summary uses the step description without a duplicated `Step N:` prefix, and assertions such as *Not Visible* raise on failure so the script exits with code `1`.
+
+### Secrets in Recordings
+
+With `webcure.recorder.maskSensitiveInputs` (default on), values typed into password fields and fields whose name/label looks secret (password, token, secret, API key, OTP, PIN, …) are:
+
+- shown as `********` in `Recording.md` and the Output panel,
+- **never written** to the generated Python/Helium script — the script calls `_secret("WEBCURE_SECRET_<n>", "Value for 'Password': ")`, which reads the environment variable `WEBCURE_SECRET_<n>` (n = step number) or prompts with `getpass` at run time.
+
+```bash
+WEBCURE_SECRET_3='s3cret' HEADLESS=1 python3 test_recording.py
+```
+
+Tool-call traces (`explorer_trace`) and the legacy API recorder apply the same redaction.
+
 ### Inserting Sleep Steps
 
 To insert an explicit pause at a specific point during recording: Command Palette → **WebCure: Insert Wait Step**. You will be prompted for a duration in seconds. This adds a `time.sleep(N)` call at that exact position in the generated Python script.
@@ -729,6 +816,11 @@ node .webcure/cli.js startStepRecorder url=https://example.com
 node .webcure/cli.js startStepRecorder url=https://example.com mode=python defaultWaitSeconds=1
 # ... interact with the browser ...
 node .webcure/cli.js stopStepRecorder
+
+# Equivalent, via the explorer_record tool (also available to Copilot)
+node .webcure/cli.js record action=start mode=both url=https://example.com
+node .webcure/cli.js record action=status
+node .webcure/cli.js record action=stop
 ```
 
 ### Automatic Stop on Browser Close
@@ -774,7 +866,7 @@ A new Python script opens in your editor with the recorded actions.
 
 ### Step 3: Run the Generated Script
 
-The script needs the WebCure API server running to execute commands:
+The script needs the WebCure API server running to execute commands (the client finds the port and token in `.webcure/` automatically):
 
 1. **Start the API server** — Command Palette → **WebCure: Start API Server** (or it auto-starts when you stop recording)
 2. **Run the script:**
@@ -789,39 +881,61 @@ python recording.py
 #!/usr/bin/env python3
 # Auto-generated by WebCure
 
+import getpass
+import os
+
 from webcure import click, close_browser, navigate, resize_browser, type_text
+
+
+def _secret(env_name: str, prompt: str) -> str:
+    # Secrets are never stored in the script: read from the environment, else prompt.
+    value = os.environ.get(env_name)
+    return value if value is not None else getpass.getpass(prompt)
+
 
 navigate("https://demo.testfire.net")
 resize_browser("fullscreen")
 click("ONLINE BANKING LOGIN")
 type_text("admin", into="#uid")
-type_text("admin", into="#passw")
+type_text(_secret("WEBCURE_SECRET_1", "Value for '#passw': "), into="#passw")
 click("#login > table > tbody > tr:nth-child(3) > td:nth-child(2) > input[type=submit]")
 click("#btnGetAccount")
 close_browser()
 ```
 
+Values typed into password/secret-looking fields are replaced by `_secret(...)`, which reads `WEBCURE_SECRET_<n>` (n counts secrets in order) or prompts at run time.
+
 The Python client automatically detects whether a target is a CSS selector (e.g., `#uid`, `.class`, `div > span`) or visible text (e.g., `"ONLINE BANKING LOGIN"`) and routes it to the correct Playwright locator strategy.
 
 ### Python Client API
 
-The `webcure` package also supports class-based usage:
+The client discovers the API port and token automatically (`WEBCURE_PORT` / `WEBCURE_TOKEN`, then `api-port` / `api-token` in `WEBCURE_DIR`, `./.webcure` or any parent's `.webcure`, then `~/.webcure`).
 
 ```python
-from webcure import WebCure
+from webcure import WebCure, WebCureError
 
-wc = WebCure(port=5678)
-wc.invoke("navigate", {"url": "https://example.com"})
-print(wc.health())   # True if API server is running
-print(wc.tools())    # List available tool names
+wc = WebCure()                                   # or WebCure(port=5678, token="...")
+wc.invoke("navigate", {"url": "https://example.com"})   # → text result
+rows = wc.data("extractTable", {"format": "json"})      # → structured data
+res = wc.call("assert", {"kind": "title", "expected": "Example"})  # → full {ok, text, data, error}
+print(wc.health(), wc.tools())
+
+try:
+    wc.invoke("click", {"text": "Does not exist"})
+except WebCureError as e:
+    print(e.code, e.hint)                        # NOT_FOUND, "Take explorer_snapshot …"
 ```
 
-To change the default port for module-level functions:
+Module-level helpers (used by generated scripts): `navigate`, `click`, `double_click`, `right_click`, `hover`, `type_text`, `press_key`, `select_option`, `fill_form`, `upload_file`, `scroll_*`, `interact`, `evaluate`, `screenshot`, `snapshot`, `find`, `extract`, `get`, `assert_that`, `wait_for`, `wait_for_element`, `wait_idle`, `extract_table`, `open_menu`, `search`, tab/window helpers, plus `configure(port, host, token, timeout)` and `set_port()`.
+
+Targets may be visible text or a CSS/XPath selector (auto-detected), or use an explicit prefix: `css=`, `xpath=`, `text=`, `label=`, `placeholder=`, `testid=`, `ref=` or `role=button[name=Save]`.
 
 ```python
 import webcure
-webcure.set_port(9999)
-webcure.navigate("https://example.com")
+webcure.open_menu("Admin > Identity Repository > Users")
+webcure.search("jdoe")
+webcure.assert_that("visible", "role=row[name=jdoe]")
+print(webcure.extract_table(fmt="markdown"))
 ```
 
 ---
@@ -889,20 +1003,39 @@ Execute multi-step automation scripts with variables, capture patterns, and retr
 
 ## Configuration
 
-Open Settings (`Cmd+,` / `Ctrl+,`) and search for **webcure**:
+Open Settings (`Cmd+,` / `Ctrl+,`) and search for **webcure**. Browser settings apply the next time the browser launches.
 
-| Setting                  | Default     | Description                                     |
-| ------------------------ | ----------- | ----------------------------------------------- |
-| `webcure.api.enabled`    | `false`     | Enable the HTTP API server on activation        |
-| `webcure.api.port`       | `5678`      | Port for the HTTP API server                    |
-| `webcure.api.host`       | `127.0.0.1` | Host address for the HTTP API server            |
-| `webcure.bridge.enabled` | `true`      | Enable the file bridge for AI agent integration |
+| Setting                                | Default     | Description                                                                                 |
+| -------------------------------------- | ----------- | ------------------------------------------------------------------------------------------- |
+| `webcure.bridge.enabled`               | `true`      | Enable the file bridge used by `.webcure/cli.js`                                            |
+| `webcure.bridge.folder`                | `""`        | Bridge/state folder. Empty = `<first workspace folder>/.webcure` (or `~/.webcure` with no workspace) |
+| `webcure.api.enabled`                  | `false`     | Start the HTTP API on activation                                                            |
+| `webcure.api.port`                     | `5678`      | API port (next free port is used if busy; see `.webcure/api-port`)                          |
+| `webcure.api.host`                     | `127.0.0.1` | Loopback address; non-loopback hosts are refused                                            |
+| `webcure.browser.channel`              | `chrome`    | `chrome`, `msedge`, `chromium` (Playwright's bundled build) and other Chrome/Edge channels   |
+| `webcure.browser.headless`             | `false`     | Run headless                                                                                |
+| `webcure.browser.viewport.width`       | `1280`      | Viewport width (set width or height to `0` to use the window size)                          |
+| `webcure.browser.viewport.height`      | `800`       | Viewport height                                                                             |
+| `webcure.browser.userDataDir`          | `""`        | Persistent profile directory (keeps cookies/SSO between launches); empty = fresh profile    |
+| `webcure.browser.args`                 | `[]`        | Extra browser command-line arguments                                                        |
+| `webcure.browser.followPopups`         | `true`      | Switch to popups/new tabs opened by the page automatically                                  |
+| `webcure.browser.actionTimeout`        | `10000`     | Default timeout (ms) for element actions                                                    |
+| `webcure.downloads.dir`                | `""`        | Where downloads are saved (empty = `~/Downloads`)                                           |
+| `webcure.allowEvaluate`                | `true`      | Allow `explorer_evaluate` to run JavaScript                                                 |
+| `webcure.recorder.maskSensitiveInputs` | `true`      | Keep password/secret values out of recordings and generated scripts                         |
+| `webcure.profile`                      | `auto`      | Site profile: `auto` (by URL), `saviynt` or `generic`                                       |
+| `webcure.maxOutputChars`               | `40000`     | Maximum characters returned to the model per tool call                                      |
 
 ### Environment Variables
 
-| Variable              | Default  | Description                                             |
-| --------------------- | -------- | ------------------------------------------------------- |
-| `WEBEXPLORER_BROWSER` | (Chrome) | Set to `msedge` to use Microsoft Edge instead of Chrome |
+| Variable                     | Used by                    | Description                                                                 |
+| ---------------------------- | -------------------------- | --------------------------------------------------------------------------- |
+| `WEBCURE_BROWSER`            | Extension                  | Overrides `webcure.browser.channel` (legacy name `WEBEXPLORER_BROWSER` still works) |
+| `WEBCURE_HEADLESS`           | Extension                  | `1`/`true` overrides `webcure.browser.headless`                             |
+| `WEBCURE_DIR`                | CLI, Python client         | Bridge folder to use instead of searching for `.webcure/`                    |
+| `WEBCURE_TOKEN`, `WEBCURE_PORT` | Python client           | API token / port (otherwise read from `api-token` / `api-port`)             |
+| `HEADLESS`, `BROWSER_CHANNEL`| Generated test scripts     | Run headless; pick `chrome` (default), `msedge`, or `""` for bundled Chromium |
+| `WEBCURE_SECRET_<n>`         | Generated test scripts     | Value for the masked secret typed at step *n* (prompted if unset)           |
 
 ---
 
@@ -912,18 +1045,10 @@ Open Settings (`Cmd+,` / `Ctrl+,`) and search for **webcure**:
 
 ```bash
 cd ~/Developer/webcure
-
-# Install dependencies
 npm install
-
-# Compile TypeScript
-npm run compile
-
-# Watch mode (recompile on file changes)
-npm run watch
-
-# Package into .vsix
-npm run package
+npm run compile        # tsc → out/, copies cli-template.js
+npm run watch          # recompile on change
+npm run package        # build webcure-<version>.vsix
 ```
 
 ### Run in Extension Development Host
@@ -933,94 +1058,86 @@ npm run package
 3. A new VS Code window opens with the extension loaded
 4. Open the Command Palette and type "WebCure" to test commands
 
+### Adding or changing a tool
+
+1. Edit the schema/description in `src/bridge/tool-schemas.ts` and, for a new tool, add its entry (bridge key, read-only flag, aliases) to `src/bridge/command-map.ts` and its implementation to `src/tools/registry.ts`.
+2. Run `npm run sync:tools` to regenerate `contributes.languageModelTools` / `languageModelToolSets` in `package.json` (`npm run check:tools` fails if they are stale).
+3. If you changed `src/bridge/cli-template.js`, run `npm run sync:cli` to update the copy at `../.webcure/cli.js` (pass another path as an argument, or `--check` to only report drift). The extension also refreshes `.webcure/cli.js` in each workspace on activation.
+
 ### Project Structure
 
 ```
 webcure/
 ├── src/
-│   ├── extension.ts          # Entry point: registers tools, bridge, API, commands
-│   ├── tools.ts              # 28 Language Model Tool classes
-│   ├── browserManager.ts     # Playwright-core browser singleton
-│   ├── apiServer.ts          # HTTP API server
-│   ├── constants.ts          # Bridge directory/file names
-│   ├── types.ts              # Shared types
+│   ├── extension.ts            # Activation: tools, bridge, API, commands, context keys
+│   ├── tools.ts                # Core tools (navigate, click, type, snapshot, fill form, …)
+│   ├── browserManager.ts       # Browser lifecycle, popups, dialogs, console/network, downloads
+│   ├── apiServer.ts            # Loopback, token-protected HTTP API
+│   ├── constants.ts, types.ts
+│   ├── core/
+│   │   ├── settings.ts         # Typed access to webcure.* settings + env overrides
+│   │   ├── targeting.ts        # Unified element targeting (ref/role/label/text/…/frame/within)
+│   │   ├── snapshot.ts         # Snapshot refs and filtering
+│   │   ├── errors.ts           # ToolError + error codes
+│   │   └── trace.ts            # Tool-call trace, redaction, Python export
+│   ├── profiles/index.ts       # Site profiles (saviynt, generic)
+│   ├── tools/
+│   │   ├── registry.ts         # Tool registry, dispatch, LM registration
+│   │   ├── common.ts           # Shared helpers (paths, results, confirmations)
+│   │   ├── app-tools.ts        # open_menu, search, wait_idle, extract_table
+│   │   ├── extra-tools.ts      # get, assert, scroll, mouse, frames, highlight, pdf, storage, emulate, …
+│   │   ├── session-tools.ts    # session, downloads, wait_for_response, network_request
+│   │   ├── control-tools.ts    # record, trace, batch
+│   │   └── scrape-tools.ts     # scrape_menu, scrape_page
 │   ├── bridge/
-│   │   ├── file-bridge.ts    # File-based command router
-│   │   └── cli-template.js   # CLI helper (copied to .webcure/)
+│   │   ├── tool-schemas.ts     # Source of truth for LM tool schemas
+│   │   ├── command-map.ts      # LM name ↔ bridge name, legacy command translation
+│   │   ├── file-bridge.ts      # Protocol v2 (requests/ → responses/, heartbeat) + v1 fallback
+│   │   └── cli-template.js     # CLI (copied to .webcure/cli.js)
 │   └── recorder/
-│       ├── action-log.ts       # Start/stop/record actions
-│       ├── script-generator.ts # Convert actions to Python
-│       ├── step-recorder.ts   # Step recorder (Markdown + Python + assertions)
-│       └── element-rules-engine.ts  # W3C/ARIA element classification engine
-├── python/
-│   ├── pyproject.toml        # Python package metadata
-│   ├── setup.py              # Package setup (pip install)
-│   └── webcure/
-│       ├── __init__.py       # Convenience functions (navigate, click, etc.)
-│       └── client.py         # WebCure API client class
+│       ├── action-log.ts, script-generator.ts   # Legacy API script recorder
+│       ├── step-recorder.ts                     # Step recorder (Markdown, Playwright, Helium)
+│       └── element-rules-engine.ts              # W3C/ARIA element classification engine
+├── scripts/
+│   ├── sync-package-json.ts    # npm run sync:tools / check:tools
+│   ├── sync-cli.js             # npm run sync:cli
+│   └── run-unit-tests.js       # test runner (tsx + vscode mock)
+├── python/webcure/             # Python client (client.py, __init__.py)
 ├── tests/
-│   ├── MANUAL-TEST-RESULTS.md  # Manual test documentation
-│   ├── bridge-integration-tests.sh  # Automated bridge integration tests
-│   ├── unit/
-│   │   ├── tools.test.ts     # Unit tests (bridge routing, recording, params)
-│   │   └── element-rules-engine.test.ts  # 113 unit tests for the rules engine
-│   └── integration/
-│       ├── live_engine_test.py  # 63 Python live browser tests against real sites
-│       ├── test_assertions.py   # 46 assertion helper integration tests
-│       ├── test_recorded_assertions.py  # 35-step end-to-end recorded-style test
-│       └── screenshots/         # Test screenshots captured during live tests
-├── status/
-│   ├── project_status_01.md  # Initial release status report
-│   ├── project_status_02.md  # Recording fix & Python package
-│   ├── project_status_03.md  # Action persistence & interact tool fixes
-│   ├── project_status_04.md  # Step recorder feature
-│   ├── project_status_05.md  # Radix UI fixes & CLI step recorder
-│   ├── project_status_06.md  # Deferred pointerdown & Select support
-│   ├── project_status_07.md  # Element rules engine
-│   ├── project_status_08.md  # Python test script generation
-│   └── project_status_09.md  # Assertion recording & pass/fail logging
-├── out/                      # Compiled JavaScript (tsc output)
-├── package.json              # Extension manifest + tool/command declarations
-├── tsconfig.json             # TypeScript configuration
-└── README.md
+│   ├── unit/                   # core, transport, browser, step-recorder, tools, element-rules-engine
+│   ├── fixtures/app.html       # Local fixture app used by browser tests
+│   ├── mocks/                  # vscode API mock for running outside VS Code
+│   └── integration/            # Python live-site tests
+├── docs/agent-instructions.md  # Prompt snippet for agents
+├── CHANGELOG.md
+└── package.json
 ```
 
-### Testing
+---
 
-#### Test Dependencies
+## Testing
 
 ```bash
-# TypeScript unit tests (playwright-core + tsx)
-npm install                    # installs playwright-core, tsx, typescript from package.json
-
-# Python live browser integration tests
-pip install playwright         # Python Playwright bindings (v1.58+)
-
-# Browser binaries (shared by both TS and Python tests)
-npx playwright install chromium
+npm test                 # check:tools + compile + all unit test files
+npm run test:unit        # compile + all unit test files
+node scripts/run-unit-tests.js browser transport   # only files matching these names
 ```
 
-#### Running Tests
+| File                                  | What it covers                                                                                           |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `tests/unit/core.test.ts`             | Tool metadata ↔ schemas ↔ `package.json`, settings declared, command map, selector heuristics, trace redaction & Python export, snapshot filtering, menu-path parsing, table formatting, session path safety, legacy generator, recorder secrets |
+| `tests/unit/transport.test.ts`        | CLI argument parsing; real `cli.js` ↔ file bridge v2 round trips (concurrency, errors, exit codes, not-running detection); HTTP API auth (401/403/400), token file permissions, Python client |
+| `tests/unit/browser.test.ts`          | ~30 tools end-to-end against `tests/fixtures/app.html` in headless Chromium (refs, targeting, forms, dialogs, iframes, popups, uploads, downloads, tables, menus, search, waits, network, storage, emulation, batch, trace, sessions) and generated Python scripts executed with Python Playwright |
+| `tests/unit/step-recorder.test.ts`, `tools.test.ts`, `element-rules-engine.test.ts` | Recorder, legacy bridge mapping and element rules engine |
+
+The browser tests use Playwright's bundled Chromium by default (`npx playwright install chromium`); set `WEBCURE_BROWSER=chrome` to use the system browser instead. The generated-script tests need `pip install playwright` and are skipped (with a message) if it is missing.
+
+Python live-site integration tests (need internet):
 
 ```bash
-# TypeScript unit tests — 113 tests for the Element Rules Engine
-npx tsx tests/unit/element-rules-engine.test.ts
-
-# Bridge routing + parameter transformation unit tests
-npm run test:unit
-
-# Python live browser integration tests — 63 tests against real websites
-# (demo.testfire.net, the-internet.herokuapp.com, Radix UI Themes Playground, W3C WAI-ARIA)
 python3 tests/integration/live_engine_test.py
-
-# Assertion helper integration tests — 46 tests against live websites
 python3 tests/integration/test_assertions.py
-
-# End-to-end recorded-style assertion test — 35 steps with pass/fail logging
 python3 tests/integration/test_recorded_assertions.py
-
-# Automated bridge integration tests (requires VS Code + extension active)
-bash tests/bridge-integration-tests.sh
 ```
 
 ---
@@ -1029,29 +1146,31 @@ bash tests/bridge-integration-tests.sh
 
 ### Extension doesn't activate
 
-- Make sure VS Code version is 1.95 or later (required for `vscode.lm.registerTool`)
-- Check the Output panel → select "WebCure Tools" for error messages
+- VS Code must be 1.101 or later
+- Check Output panel → **WebCure Tools**
 
 ### Browser doesn't launch
 
-- WebCure uses `playwright-core` which connects to your **system Chrome** (not a bundled Chromium)
-- Make sure Google Chrome or Microsoft Edge is installed
-- To use Edge: set environment variable `WEBEXPLORER_BROWSER=msedge`
+- Default channel is system **Chrome**. Install Chrome or Edge, or set `webcure.browser.channel` (or `WEBCURE_BROWSER`) to `msedge` or `chromium` (after `npx playwright install chromium`).
+- `explorer_install` / `node .webcure/cli.js install` reports what is configured and how to install it.
+- If you use `webcure.browser.userDataDir`, make sure no other browser instance is using the same profile.
 
 ### Copilot doesn't use the tools
 
-- Ensure GitHub Copilot is active and you have a Copilot subscription
-- The tools should appear when you type `#explorer_` in Copilot chat
-- Try asking Copilot explicitly: "Use explorer_navigate to go to https://example.com"
+- Use Agent mode and make sure the WebCure tools are enabled in the tools picker
+- Reference them explicitly with `#webcure`, `#webcureRead` or `#explorer_navigate`
 
-### File bridge doesn't respond
+### CLI says "WebCure is not running" (exit code 3)
 
-- Check that `webcure.bridge.enabled` is `true` in settings
-- Verify `.webcure/` directory exists in your workspace root
-- Check that `input.json` is being created (the CLI writes it)
-- Look at the Output panel → "WebCure Tools" for errors
+- VS Code must be open with the extension active on the workspace that owns `.webcure/` (check `node .webcure/cli.js status`)
+- `webcure.bridge.enabled` must be `true`; if `webcure.bridge.folder` is set, run the CLI from that folder or set `WEBCURE_DIR`
+
+### HTTP API returns 401 / 403
+
+- 401: send `Authorization: Bearer $(cat .webcure/api-token)` (or use **WebCure: Copy API Token**)
+- 403: call it from a script, not from a web page (requests with an `Origin` header are refused), and use `127.0.0.1`/`localhost`
 
 ### .vsix build fails
 
-- Run `npm install` first to ensure all dependencies are installed
+- Run `npm install` first
 - If `vsce` is not found: `npx @vscode/vsce package`

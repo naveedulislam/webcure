@@ -11,10 +11,14 @@ tsconfig.json
 
 # Exclude test/dev/build files from VSIX
 tests/**
+scripts/**
+testing/**
 status/**
+.webcure/**
+improvement_plan.md
 python/build/**
 python/webcure.egg-info/**
-__pycache__/**
+**/__pycache__/**
 default.profraw
 *.vsix
 

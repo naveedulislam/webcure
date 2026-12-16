@@ -4,9 +4,9 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "webcure"
-version = "1.0.0"
+version = "1.1.0"
 description = "Python client for WebCure browser automation"
-requires-python = ">=3.10"
+requires-python = ">=3.9"
 dependencies = ["requests"]
 
 [project.urls]

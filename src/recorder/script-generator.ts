@@ -3,6 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import type { RecordedAction } from '../types';
+import { isSecretHint } from '../core/trace';
 
 /**
  * Convert a list of recorded actions into a Python script string.
@@ -21,18 +22,35 @@ export function generatePythonScript(actions: RecordedAction[]): string {
     lines.push('# ---------------------------------------------------------');
     lines.push('');
 
+    const body: string[] = [];
+    let secrets = 0;
+    const secretExpr: SecretExpr = label => {
+        secrets++;
+        return `_secret("WEBCURE_SECRET_${secrets}", ${pyStr(`Value for '${label.substring(0, 40)}': `)})`;
+    };
+    for (const action of actions) {
+        const pythonLine = actionToPython(action, secretExpr);
+        if (pythonLine) body.push(pythonLine);
+    }
+
+    if (secrets > 0) lines.push('import getpass', 'import os', '');
     const imports = collectImports(actions);
     if (imports.length > 0) {
         lines.push(`from webcure import ${imports.join(', ')}`);
         lines.push('');
     }
-
-    for (const action of actions) {
-        const pythonLine = actionToPython(action);
-        if (pythonLine) {
-            lines.push(pythonLine);
-        }
+    if (secrets > 0) {
+        lines.push(
+            '',
+            'def _secret(env_name: str, prompt: str) -> str:',
+            '    # Secrets are never stored in the script: read from the environment, else prompt.',
+            '    value = os.environ.get(env_name)',
+            '    return value if value is not None else getpass.getpass(prompt)',
+            '',
+            '',
+        );
     }
+    lines.push(...body);
 
     lines.push('');
     return lines.join('\n');
@@ -51,6 +69,12 @@ const COMMAND_TO_PYTHON: Record<string, string> = {
     doubleClick: 'double_click',
     rightClick: 'right_click',
     typeText: 'type_text',
+    type: 'type_text',
+    select: 'select_option',
+    scroll: 'scroll_down',
+    waitFor: 'wait_for',
+    openMenu: 'open_menu',
+    search: 'search',
     pressKey: 'press_key',
     hover: 'hover',
     scrollDown: 'scroll_down',
@@ -70,26 +94,51 @@ const COMMAND_TO_PYTHON: Record<string, string> = {
     interact: 'interact',
 };
 
-function actionToPython(action: RecordedAction): string | null {
+/** Best-effort string form of a tool target, preferring the most stable locator. */
+function targetString(a: Record<string, unknown>): string {
+    if (a.target) return String(a.target);
+    if (a.selector) return String(a.selector);
+    if (a.label) return `label=${a.label}`;
+    if (a.placeholder) return `placeholder=${a.placeholder}`;
+    if (a.testId) return `testid=${a.testId}`;
+    if (a.role) return a.name ? `role=${a.role}[name=${a.name}]` : `role=${a.role}`;
+    if (a.text) return String(a.text);
+    if (a.element) return String(a.element);
+    return a.ref ? `ref=${a.ref}` : '';
+}
+
+type SecretExpr = (label: string) => string;
+
+/** Python expression for a typed value; secret-looking targets become _secret(...) lookups. */
+function typedValue(value: unknown, targetHint: string, secretExpr: SecretExpr): string {
+    return isSecretHint(targetHint) ? secretExpr(targetHint) : pyStr(value ?? '');
+}
+
+function actionToPython(action: RecordedAction, secretExpr: SecretExpr): string | null {
     // The interact command is a multi-action tool; decompose by its action field
     if (action.command === 'interact') {
-        return interactToPython(action.args);
+        return interactToPython(action.args, secretExpr);
     }
-    const fnName = COMMAND_TO_PYTHON[action.command];
+    let fnName = COMMAND_TO_PYTHON[action.command];
+    if (action.command === 'scroll') {
+        const dir = String(action.args.direction ?? 'down');
+        if (action.args.to || action.args.ref || action.args.selector || action.args.text) return `# (skipped: scroll ${JSON.stringify(action.args)})`;
+        fnName = `scroll_${['up', 'left', 'right'].includes(dir) ? dir : 'down'}`;
+    }
     if (!fnName) {
         return `# (skipped: ${action.command})`;
     }
-    const argParts = buildPythonArgs(action.command, action.args);
+    const argParts = buildPythonArgs(action.command, action.args, secretExpr);
     return `${fnName}(${argParts})`;
 }
 
-function interactToPython(args: Record<string, unknown>): string {
+function interactToPython(args: Record<string, unknown>, secretExpr: SecretExpr): string {
     const action = String(args.action || '');
     const target = args.selector || args.element || args.ref || '';
     switch (action) {
         case 'type': {
-            const value = args.value ?? '';
-            return `type_text(${pyStr(value)}, into=${pyStr(target)})`;
+            const hint = [args.label, args.name, args.selector, args.placeholder, args.element].filter(Boolean).join(' ');
+            return `type_text(${typedValue(args.value, hint, secretExpr)}, into=${pyStr(target)})`;
         }
         case 'click':
             return `click(${pyStr(target)})`;
@@ -107,7 +156,7 @@ function interactToPython(args: Record<string, unknown>): string {
     }
 }
 
-function buildPythonArgs(command: string, args: Record<string, unknown>): string {
+function buildPythonArgs(command: string, args: Record<string, unknown>, secretExpr: SecretExpr): string {
     switch (command) {
         case 'launchBrowser': {
             const parts: string[] = [];
@@ -121,18 +170,37 @@ function buildPythonArgs(command: string, args: Record<string, unknown>): string
         case 'doubleClick':
         case 'rightClick':
         case 'hover':
-            return args.target ? pyStr(args.target) : (args.text ? pyStr(args.text) : (args.selector ? pyStr(args.selector) : (args.element ? pyStr(args.element) : (args.ref ? pyStr(args.ref) : ''))));
-        case 'pressKey':
-            return args.key ? pyStr(args.key) : '';
+            return pyStr(targetString(args));
+        case 'pressKey': {
+            const t = targetString(args);
+            return args.key ? pyStr(args.key) + (t ? `, target=${pyStr(t)}` : '') : '';
+        }
         case 'switchWindow':
             return args.title ? pyStr(args.title) : '';
         case 'typeText': {
-            const parts = [pyStr(args.text)];
+            const parts = [typedValue(args.text, String(args.into ?? ''), secretExpr)];
             if (args.into) parts.push(`into=${pyStr(args.into)}`);
             return parts.join(', ');
         }
+        case 'type': {
+            const into = targetString(args);
+            const hint = [args.label, args.name, args.selector, args.placeholder, args.element, args.into].filter(Boolean).join(' ');
+            const value = typedValue(args.value ?? args.text, hint, secretExpr);
+            return into ? `${value}, into=${pyStr(into)}` : value;
+        }
         case 'selectOption':
-            return `${pyStr(args.comboBox)}, ${pyStr(args.value)}`;
+        case 'select': {
+            const value = args.value ?? (Array.isArray(args.values) ? args.values[0] : args.values);
+            return `${pyStr(args.comboBox ?? targetString(args))}, ${pyStr(value ?? '')}`;
+        }
+        case 'scroll':
+            return args.amount ? String(args.amount) : '';
+        case 'waitFor':
+            return args.text ? pyStr(args.text) : (args.textGone ? `text_gone=${pyStr(args.textGone)}` : (args.time ? `time=${Number(args.time)}` : ''));
+        case 'openMenu':
+            return pyStr(Array.isArray(args.path) ? args.path.join(' > ') : args.path ?? '');
+        case 'search':
+            return pyStr(args.query ?? '');
         case 'scrollDown':
         case 'scrollUp':
         case 'scrollRight':
@@ -169,7 +237,9 @@ function collectImports(actions: RecordedAction[]): string[] {
             const fn = mapping[interactAction];
             if (fn) names.add(fn);
         } else {
-            const pyName = COMMAND_TO_PYTHON[action.command];
+            const pyName = action.command === 'scroll'
+                ? `scroll_${['up', 'left', 'right'].includes(String(action.args.direction)) ? action.args.direction : 'down'}`
+                : COMMAND_TO_PYTHON[action.command];
             if (pyName) {
                 names.add(pyName);
             }
@@ -180,5 +250,5 @@ function collectImports(actions: RecordedAction[]): string[] {
 
 function pyStr(value: unknown): string {
     const s = String(value);
-    return `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+    return `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\r/g, '\\r')}"`;
 }

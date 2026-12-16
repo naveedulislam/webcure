@@ -1,200 +1,172 @@
 import * as http from 'http';
+import * as fs from 'fs';
+import * as path from 'path';
+import * as crypto from 'crypto';
 import * as vscode from 'vscode';
+import { dispatch } from './tools/registry';
+import { TOOL_SPECS } from './bridge/command-map';
+import { getWebcureDir } from './tools/common';
 
+const MAX_BODY_BYTES = 5 * 1024 * 1024;
+const ALLOWED_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+/** Returns the API token, creating it (mode 0600) on first use. */
+export function ensureApiToken(dir = getWebcureDir()): { token: string; file: string } {
+    const file = path.join(dir, 'api-token');
+    try {
+        const existing = fs.readFileSync(file, 'utf-8').trim();
+        if (existing.length >= 32) return { token: existing, file };
+    } catch { /* create below */ }
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const token = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(file, token + '\n', { mode: 0o600 });
+    return { token, file };
+}
+
+function safeEqual(a: string, b: string): boolean {
+    const ab = Buffer.from(a);
+    const bb = Buffer.from(b);
+    return ab.length === bb.length && crypto.timingSafeEqual(ab, bb);
+}
+
+/**
+ * Local HTTP API used by the Python client. Security model:
+ * - binds to 127.0.0.1 only; rejects non-localhost Host headers (DNS rebinding)
+ * - rejects any request carrying an Origin header (no browser access, no CORS)
+ * - every endpoint except /health requires the token from `<webcureDir>/api-token`
+ */
 export class ApiServer {
     private server: http.Server | null = null;
-    private outputChannel: vscode.OutputChannel;
-    private toolMap: { [key: string]: vscode.LanguageModelTool<any> };
     private startTime: Date | null = null;
-
-    constructor(
-        toolInstances: any,
-        outputChannel: vscode.OutputChannel
-    ) {
-        this.outputChannel = outputChannel;
-        
-        // Create comprehensive tool map with aliases (same as script runner)
-        this.toolMap = {
-            'navigate': toolInstances.navigate,
-            'resize': toolInstances.resize,
-            'extract': toolInstances.extract,
-            'click': toolInstances.click,
-            'hover': toolInstances.hover,
-            'type': toolInstances.type,
-            'typeFromFile': toolInstances.typeFromFile,
-            'type_from_file': toolInstances.typeFromFile,
-            'waitFor': toolInstances.waitFor,
-            'wait_for': toolInstances.waitFor,
-            'waitForElement': toolInstances.waitForElement,
-            'wait_for_element': toolInstances.waitForElement,
-            'select': toolInstances.select,
-            'selectOption': toolInstances.select,
-            'select_option': toolInstances.select,
-            'fillForm': toolInstances.fillForm,
-            'fill_form': toolInstances.fillForm,
-            'screenshot': toolInstances.screenshot,
-            'takeScreenshot': toolInstances.screenshot,
-            'take_screenshot': toolInstances.screenshot,
-            'close': toolInstances.close,
-            'consoleMessages': toolInstances.consoleMessages,
-            'console_messages': toolInstances.consoleMessages,
-            'drag': toolInstances.drag,
-            'evaluate': toolInstances.evaluate,
-            'fileUpload': toolInstances.fileUpload,
-            'file_upload': toolInstances.fileUpload,
-            'handleDialog': toolInstances.handleDialog,
-            'handle_dialog': toolInstances.handleDialog,
-            'navigateBack': toolInstances.navigateBack,
-            'navigate_back': toolInstances.navigateBack,
-            'networkRequests': toolInstances.networkRequests,
-            'network_requests': toolInstances.networkRequests,
-            'pressKey': toolInstances.pressKey,
-            'press_key': toolInstances.pressKey,
-            'snapshot': toolInstances.snapshot,
-            'tabs': toolInstances.tabs,
-            'find': toolInstances.find,
-            'interact': toolInstances.interact,
-            'scrapeMenu': toolInstances.scrapeMenu,
-            'scrape_menu': toolInstances.scrapeMenu,
-            'scrapePage': toolInstances.scrapePage,
-            'scrape_page': toolInstances.scrapePage
-        };
-    }
-
-    public get actualPort(): number | null {
-        return this._actualPort;
-    }
-
     private _actualPort: number | null = null;
+    private token = '';
+    private tokenFile = '';
 
-    public start(port: number, host: string = '127.0.0.1', maxRetries: number = 10): Promise<number> {
-        if (this.server) {
-            return Promise.resolve(this._actualPort!);
+    constructor(private outputChannel: vscode.OutputChannel) { }
+
+    public get actualPort(): number | null { return this._actualPort; }
+    public get tokenPath(): string { return this.tokenFile; }
+
+    public start(port: number, host = '127.0.0.1', maxRetries = 10): Promise<number> {
+        if (this.server) return Promise.resolve(this._actualPort!);
+        if (!['127.0.0.1', 'localhost', '::1'].includes(host)) {
+            this.outputChannel.appendLine(`API Server: refusing to bind to non-loopback host "${host}"; using 127.0.0.1.`);
+            host = '127.0.0.1';
+        }
+        const t = ensureApiToken();
+        this.token = t.token;
+        this.tokenFile = t.file;
+        return new Promise((resolve, reject) => this.tryListen(port, host, maxRetries, 0, resolve, reject));
+    }
+
+    private send(res: http.ServerResponse, status: number, body: unknown) {
+        res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify(body));
+    }
+
+    private authorized(req: http.IncomingMessage): boolean {
+        const auth = String(req.headers['authorization'] ?? '');
+        const bearer = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
+        const header = String(req.headers['x-webcure-token'] ?? '').trim();
+        const given = bearer || header;
+        return !!given && safeEqual(given, this.token);
+    }
+
+    private async handle(req: http.IncomingMessage, res: http.ServerResponse) {
+        const hostHeader = String(req.headers.host ?? '').replace(/:\d+$/, '');
+        if (!ALLOWED_HOSTS.has(hostHeader)) return this.send(res, 403, { ok: false, success: false, error: 'Forbidden host' });
+        if (req.headers.origin) return this.send(res, 403, { ok: false, success: false, error: 'Browser origins are not allowed' });
+
+        const url = (req.url ?? '/').split('?')[0];
+        if (url === '/health' && req.method === 'GET') {
+            const uptime = this.startTime ? Math.floor((Date.now() - this.startTime.getTime()) / 1000) : 0;
+            return this.send(res, 200, { status: 'ok', uptime, tools: TOOL_SPECS.length, authRequired: true });
+        }
+        if (!this.authorized(req)) {
+            return this.send(res, 401, { ok: false, success: false, error: `Unauthorized. Send "Authorization: Bearer <token>" using the token in ${this.tokenFile}` });
+        }
+        if (url === '/tools' && req.method === 'GET') {
+            return this.send(res, 200, { tools: TOOL_SPECS.map(s => s.key).sort(), specs: TOOL_SPECS });
+        }
+        if (url !== '/invoke') return this.send(res, 404, { ok: false, success: false, error: 'Not found. Endpoints: GET /health, GET /tools, POST /invoke' });
+        if (req.method !== 'POST') return this.send(res, 405, { ok: false, success: false, error: 'Method not allowed' });
+        if (!String(req.headers['content-type'] ?? '').toLowerCase().includes('application/json')) {
+            return this.send(res, 415, { ok: false, success: false, error: 'Content-Type must be application/json' });
         }
 
-        return new Promise((resolve, reject) => {
-            this._tryListen(port, host, maxRetries, 0, resolve, reject);
+        let body = '';
+        let size = 0;
+        let aborted = false;
+        req.on('data', (chunk: Buffer) => {
+            size += chunk.length;
+            if (size > MAX_BODY_BYTES && !aborted) {
+                aborted = true;
+                this.send(res, 413, { ok: false, success: false, error: 'Request body too large' });
+                req.destroy();
+                return;
+            }
+            body += chunk;
+        });
+        req.on('end', async () => {
+            if (aborted) return;
+            let data: any;
+            try { data = JSON.parse(body || '{}'); } catch {
+                return this.send(res, 400, { ok: false, success: false, error: 'Invalid JSON body' });
+            }
+            const command = data.tool ?? data.command;
+            const args = data.params ?? data.args ?? data.input ?? {};
+            if (!command || typeof command !== 'string') return this.send(res, 400, { ok: false, success: false, error: 'Missing "tool"' });
+            this.outputChannel.appendLine(`API invoke: ${command}`);
+            try {
+                const result = await dispatch(command, args, { source: 'api' });
+                const status = result.ok ? 200 : (result.error?.code === 'UNKNOWN_COMMAND' || result.error?.code === 'INVALID_ARGS' ? 400 : 200);
+                this.send(res, status, { ...result, success: result.ok, output: result.text, error: result.error?.message, errorInfo: result.error });
+            } catch (e: any) {
+                this.send(res, 500, { ok: false, success: false, error: e?.message ?? String(e) });
+            }
         });
     }
 
-    private _tryListen(port: number, host: string, maxRetries: number, attempt: number, resolve: (port: number) => void, reject: (err: Error) => void) {
+    private tryListen(port: number, host: string, maxRetries: number, attempt: number, resolve: (port: number) => void, reject: (err: Error) => void) {
+        const server = http.createServer((req, res) => {
+            this.handle(req, res).catch(e => this.send(res, 500, { ok: false, success: false, error: String(e?.message ?? e) }));
+        });
+        server.on('error', (err: any) => {
+            if (err.code === 'EADDRINUSE' && attempt < maxRetries) {
+                this.outputChannel.appendLine(`Port ${port} in use, trying ${port + 1}...`);
+                this.tryListen(port + 1, host, maxRetries, attempt + 1, resolve, reject);
+            } else {
+                this.outputChannel.appendLine(`API Server error: ${err.message}`);
+                reject(err);
+            }
+        });
+        server.listen(port, host, () => {
+            const addr = server.address();
+            port = typeof addr === 'object' && addr ? addr.port : port;
+            this.server = server;
+            this._actualPort = port;
+            this.startTime = new Date();
+            this.writePortFile(port);
+            this.outputChannel.appendLine(`API Server started on http://${host}:${port} (token: ${this.tokenFile})`);
+            resolve(port);
+        });
+    }
+
+    private writePortFile(port: number | null) {
+        const file = path.join(path.dirname(this.tokenFile || path.join(getWebcureDir(), 'x')), 'api-port');
         try {
-            const server = http.createServer(async (req, res) => {
-                // Enable CORS
-                res.setHeader('Access-Control-Allow-Origin', '*');
-                res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-                res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-
-                if (req.method === 'OPTIONS') {
-                    res.writeHead(200);
-                    res.end();
-                    return;
-                }
-
-                // Health check endpoint
-                if (req.url === '/health' && req.method === 'GET') {
-                    const uptime = this.startTime ? Math.floor((Date.now() - this.startTime.getTime()) / 1000) : 0;
-                    res.writeHead(200, { 'Content-Type': 'application/json' });
-                    res.end(JSON.stringify({
-                        status: 'ok',
-                        uptime: uptime,
-                        tools: Object.keys(this.toolMap).filter((k, i, arr) => arr.indexOf(k) === i).length
-                    }));
-                    return;
-                }
-
-                // List available tools endpoint
-                if (req.url === '/tools' && req.method === 'GET') {
-                    const uniqueTools = [...new Set(Object.keys(this.toolMap))].sort();
-                    res.writeHead(200, { 'Content-Type': 'application/json' });
-                    res.end(JSON.stringify({ tools: uniqueTools }));
-                    return;
-                }
-
-                if (req.method !== 'POST') {
-                    res.writeHead(405, { 'Content-Type': 'application/json' });
-                    res.end(JSON.stringify({ error: 'Method not allowed' }));
-                    return;
-                }
-
-                if (req.url !== '/invoke') {
-                    res.writeHead(404, { 'Content-Type': 'application/json' });
-                    res.end(JSON.stringify({ error: 'Not found. Available endpoints: /invoke (POST), /health (GET), /tools (GET)' }));
-                    return;
-                }
-
-                let body = '';
-                req.on('data', chunk => body += chunk);
-                req.on('end', async () => {
-                    try {
-                        const data = JSON.parse(body);
-                        const { tool, params } = data;
-
-                        if (!tool || !this.toolMap[tool]) {
-                            res.writeHead(400, { 'Content-Type': 'application/json' });
-                            res.end(JSON.stringify({ error: `Unknown tool: ${tool}` }));
-                            return;
-                        }
-
-                        const toolInstance = this.toolMap[tool];
-                        
-                        this.outputChannel.appendLine(`API Invoke: ${tool}`);
-                        
-                        const result = await toolInstance.invoke({
-                            input: params || {},
-                            toolInvocationToken: undefined as any
-                        }, new vscode.CancellationTokenSource().token);
-
-                        let output = '';
-                        if (result && result.content) {
-                            for (const part of result.content) {
-                                if (part instanceof vscode.LanguageModelTextPart) {
-                                    output += part.value;
-                                }
-                            }
-                        }
-
-                        res.writeHead(200, { 'Content-Type': 'application/json' });
-                        res.end(JSON.stringify({ success: true, output }));
-
-                    } catch (error: any) {
-                        res.writeHead(500, { 'Content-Type': 'application/json' });
-                        res.end(JSON.stringify({ success: false, error: error.message }));
-                    }
-                });
-            });
-
-            server.listen(port, host, () => {
-                this.server = server;
-                this._actualPort = port;
-                this.startTime = new Date();
-                this.outputChannel.appendLine(`API Server started on ${host}:${port}`);
-                resolve(port);
-            });
-            
-            server.on('error', (err: any) => {
-                if (err.code === 'EADDRINUSE' && attempt < maxRetries) {
-                    const nextPort = port + 1;
-                    this.outputChannel.appendLine(`Port ${port} in use, trying ${nextPort}...`);
-                    this._tryListen(nextPort, host, maxRetries, attempt + 1, resolve, reject);
-                } else {
-                    this.outputChannel.appendLine(`API Server error: ${err.message}`);
-                    reject(err);
-                }
-            });
-        } catch (error: any) {
-            this.outputChannel.appendLine(`Failed to start API Server: ${error.message}`);
-            reject(error);
-        }
+            if (port === null) fs.rmSync(file, { force: true });
+            else fs.writeFileSync(file, String(port), { mode: 0o600 });
+        } catch { /* best effort */ }
     }
 
     public stop() {
-        if (this.server) {
-            this.server.close();
-            this.server = null;
-            this._actualPort = null;
-            this.startTime = null;
-            this.outputChannel.appendLine('API Server stopped');
-        }
+        if (!this.server) return;
+        this.server.close();
+        this.server = null;
+        this._actualPort = null;
+        this.startTime = null;
+        this.writePortFile(null);
+        this.outputChannel.appendLine('API Server stopped');
     }
 }

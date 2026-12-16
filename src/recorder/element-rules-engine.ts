@@ -494,11 +494,22 @@ export function getEngineScript(): string {
     // §6  INPUT VALUE EXTRACTION
     // ===================================================================
 
+    /** Password fields, plus (when masking is on) fields that look like secrets. */
+    function isSensitiveInput(el) {
+        if (!el || !el.getAttribute) return false;
+        const type = (el.getAttribute('type') || '').toLowerCase();
+        if (type === 'password') return true;
+        if (window.__webcureMaskSensitive === false) return false;
+        const hints = [el.getAttribute('name'), el.id, el.getAttribute('autocomplete'), el.getAttribute('aria-label'), el.getAttribute('placeholder')]
+            .filter(Boolean).join(' ');
+        return /pass(word|code)?|secret|token|otp|\\bpin\\b|api[-_ ]?key/i.test(hints);
+    }
+
     function extractInputValue(el) {
         const tag = el.tagName.toLowerCase();
         if (tag === 'input' || tag === 'textarea') {
             const type = (el.getAttribute('type') || 'text').toLowerCase();
-            if (type === 'password') return '********';
+            if (isSensitiveInput(el)) return '********';
             if (type === 'checkbox' || type === 'radio') return el.checked ? 'checked' : 'unchecked';
             return el.value || '';
         }
@@ -624,7 +635,8 @@ export function getEngineScript(): string {
 
         // --- type ---
         if (type === 'type') {
-            const value = extras.value !== undefined ? extras.value : extractInputValue(el);
+            const value = (extras.sensitive || isSensitiveInput(el)) ? '********'
+                : (extras.value !== undefined && extras.value !== null ? extras.value : extractInputValue(el));
             return "Typed '" + value + "' into '" + safeLabel + "'";
         }
 
@@ -706,6 +718,7 @@ export function getEngineScript(): string {
         extractLabel:             extractLabel,
         describeAction:           describeAction,
         inspectElement:           inspectElement,
+        isSensitiveInput:         isSensitiveInput,
     };
 })();
 `;

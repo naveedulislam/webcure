@@ -2,7 +2,7 @@
   "name": "webcure",
   "displayName": "WebCure",
   "description": "Hybrid browser automation extension combining Language Model Tools (VS Code Copilot) with file-bridge (Cursor) and Python script recording.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "publisher": "Naveed",
   "license": "Apache-2.0",
   "repository": {
@@ -10,7 +10,7 @@
     "url": "https://github.com/naveedulislam/webcure.git"
   },
   "engines": {
-    "vscode": "^1.95.0"
+    "vscode": "^1.101.0"
   },
   "categories": [
     "Testing",
@@ -35,34 +35,112 @@
         "name": "explorer_navigate",
         "tags": [
           "language-model-tools",
-          "webcure"
+          "webcure",
+          "browser"
         ],
         "toolReferenceName": "explorer_navigate",
         "displayName": "Navigate to URL",
         "icon": "$(globe)",
         "canBeReferencedInPrompt": true,
-        "userDescription": "Open or navigate the browser page to a specific URL.",
-        "modelDescription": "Navigate the shared browser page to an absolute URL. Use this before interacting with a site. Returns the final URL and page title after navigation. Do not use for clicking links on the current page; use click_element instead.",
+        "userDescription": "Open a URL, or go back/forward/reload.",
+        "modelDescription": "Navigate the WebCure browser (launching it if needed). Pass url to open a page (scheme optional), or action=back|forward|reload. Returns the final URL and title. Follow with explorer_snapshot to see the page.",
         "inputSchema": {
           "type": "object",
           "properties": {
             "url": {
               "type": "string",
-              "description": "Absolute URL to open (must start with http or https)."
+              "description": "URL to open. \"example.com\" becomes https://example.com; absolute paths become file:// URLs."
+            },
+            "action": {
+              "type": "string",
+              "enum": [
+                "goto",
+                "back",
+                "forward",
+                "reload"
+              ],
+              "description": "Navigation action (default goto when url is given)."
             },
             "waitUntil": {
               "type": "string",
               "enum": [
                 "load",
                 "domcontentloaded",
-                "networkidle"
+                "networkidle",
+                "commit"
               ],
-              "default": "load",
-              "description": "When to consider navigation finished."
+              "description": "Load state to wait for (default load)."
+            },
+            "newTab": {
+              "type": "boolean",
+              "description": "Open the URL in a new tab."
+            },
+            "timeout": {
+              "type": "number",
+              "description": "Navigation timeout in ms."
+            }
+          }
+        }
+      },
+      {
+        "name": "explorer_navigate_back",
+        "tags": [
+          "language-model-tools",
+          "webcure",
+          "browser"
+        ],
+        "toolReferenceName": "explorer_navigate_back",
+        "displayName": "Navigate Back",
+        "icon": "$(arrow-left)",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Go back to the previous page.",
+        "modelDescription": "Go back in browser history (same as explorer_navigate action=back).",
+        "inputSchema": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      {
+        "name": "explorer_tabs",
+        "tags": [
+          "language-model-tools",
+          "webcure",
+          "browser"
+        ],
+        "toolReferenceName": "explorer_tabs",
+        "displayName": "Manage Tabs",
+        "icon": "$(multiple-windows)",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "List, open, select or close browser tabs.",
+        "modelDescription": "Manage tabs and popup windows. action=list shows 1-based indices, titles and URLs (popups opened by the app appear here). action=select takes index or title (substring of title or URL). action=new optionally opens url. action=close closes index or the current tab.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "list",
+                "new",
+                "select",
+                "close"
+              ],
+              "description": "Tab operation."
+            },
+            "index": {
+              "type": "number",
+              "description": "1-based tab index (from action=list)."
+            },
+            "title": {
+              "type": "string",
+              "description": "For select: substring of the tab title (or URL)."
+            },
+            "url": {
+              "type": "string",
+              "description": "For new: URL to open in the new tab."
             }
           },
           "required": [
-            "url"
+            "action"
           ]
         }
       },
@@ -70,97 +148,166 @@
         "name": "explorer_resize",
         "tags": [
           "language-model-tools",
-          "webcure"
+          "webcure",
+          "browser"
         ],
         "toolReferenceName": "explorer_resize",
         "displayName": "Resize Window",
         "icon": "$(screen-full)",
         "canBeReferencedInPrompt": true,
-        "userDescription": "Resize the browser window to a width and height or make it full screen.",
-        "modelDescription": "Resize the shared browser viewport. Use preset=fullscreen or provide width and height in pixels. Returns the new viewport size.",
+        "userDescription": "Resize the browser viewport.",
+        "modelDescription": "Resize the viewport to width x height, or a preset (desktop 1440x900, tablet 820x1180, mobile 390x844, fullscreen = maximize the window).",
         "inputSchema": {
           "type": "object",
           "properties": {
             "preset": {
               "type": "string",
               "enum": [
-                "fullscreen"
+                "fullscreen",
+                "desktop",
+                "tablet",
+                "mobile"
               ],
-              "description": "Optional preset for full screen size based on current monitor."
+              "description": "Size preset."
             },
             "width": {
               "type": "number",
-              "description": "Viewport width in pixels."
+              "description": "Viewport width in px."
             },
             "height": {
               "type": "number",
-              "description": "Viewport height in pixels."
+              "description": "Viewport height in px."
             }
           }
         }
       },
       {
-        "name": "explorer_extract",
+        "name": "explorer_close",
         "tags": [
           "language-model-tools",
-          "webcure"
+          "webcure",
+          "browser"
         ],
-        "toolReferenceName": "explorer_extract",
-        "displayName": "Extract Content",
-        "icon": "$(file-text)",
+        "toolReferenceName": "explorer_close",
+        "displayName": "Close Browser",
+        "icon": "$(close-all)",
         "canBeReferencedInPrompt": true,
-        "userDescription": "Extract readable text from the current page or from a matching selector.",
-        "modelDescription": "Return visible text content from the whole page or a specific selector. Optionally trim and limit length. Use this after navigation and interactions to capture content for reasoning.",
+        "userDescription": "Close the browser.",
+        "modelDescription": "Close the WebCure browser and clear refs. The next tool call launches a fresh browser (use explorer_session load to restore a login).",
         "inputSchema": {
           "type": "object",
-          "properties": {
-            "selector": {
-              "type": "string",
-              "description": "Optional CSS selector to scope extraction."
-            },
-            "maxLength": {
-              "type": "number",
-              "description": "Optional maximum length of returned text.",
-              "default": 8000
-            },
-            "trimWhitespace": {
-              "type": "boolean",
-              "description": "Normalize spaces and line breaks.",
-              "default": true
-            }
-          }
+          "properties": {}
+        }
+      },
+      {
+        "name": "explorer_install",
+        "tags": [
+          "language-model-tools",
+          "webcure",
+          "browser"
+        ],
+        "toolReferenceName": "explorer_install",
+        "displayName": "Install Browser",
+        "icon": "$(cloud-download)",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Check / install the browser used by WebCure.",
+        "modelDescription": "Check that the configured browser (webcure.browser.channel: chrome, msedge or chromium) can be launched, and print install instructions if not.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {}
         }
       },
       {
         "name": "explorer_click",
         "tags": [
           "language-model-tools",
-          "webcure"
+          "webcure",
+          "browser"
         ],
         "toolReferenceName": "explorer_click",
         "displayName": "Click Element",
         "icon": "$(mouse)",
         "canBeReferencedInPrompt": true,
-        "userDescription": "Click an element using ref, text, or selector with optional positional targeting.",
-        "modelDescription": "Click on an element. Supports ref from explorer_find/snapshot, or direct text/selector with positional options (toLeftOf, toRightOf, above, below).",
+        "userDescription": "Click an element by ref, role, label, text or selector.",
+        "modelDescription": "Click an element. Target the element with ref (from explorer_snapshot/explorer_find), or role+name, label, text, placeholder, testId or selector. Positional modifiers (toLeftOf, toRightOf, above, below, near), within and frame narrow ambiguous matches. Supports double click, right/middle button, modifier keys and waitAfter. Fails with AMBIGUOUS/NOT_FOUND and candidate hints instead of clicking the wrong element.",
         "inputSchema": {
           "type": "object",
           "properties": {
             "element": {
               "type": "string",
-              "description": "Human-readable element description."
+              "description": "Short human-readable description of the element (for logs and confirmations)."
             },
             "ref": {
               "type": "string",
-              "description": "Element reference from explorer_find or snapshot (e.g., 'e1', 'e2')."
-            },
-            "text": {
-              "type": "string",
-              "description": "Find element by visible text (alternative to ref)."
+              "description": "Element ref from explorer_snapshot (e.g. \"e12\", \"f1e3\") or explorer_find (e.g. \"w1\"). Most reliable option."
             },
             "selector": {
               "type": "string",
-              "description": "Find element by CSS/XPath selector (alternative to ref)."
+              "description": "CSS selector or XPath (prefix \"xpath=\" or start with \"//\")."
+            },
+            "text": {
+              "type": "string",
+              "description": "Visible text of the element (substring match unless exact=true)."
+            },
+            "role": {
+              "type": "string",
+              "description": "ARIA role, e.g. button, link, textbox, checkbox, combobox, tab, menuitem, row, cell."
+            },
+            "name": {
+              "type": "string",
+              "description": "Accessible name used together with role, e.g. role=button name=\"Save\"."
+            },
+            "label": {
+              "type": "string",
+              "description": "Text of the <label> or aria-label of a form field."
+            },
+            "placeholder": {
+              "type": "string",
+              "description": "Placeholder text of an input."
+            },
+            "testId": {
+              "type": "string",
+              "description": "data-testid attribute value."
+            },
+            "exact": {
+              "type": "boolean",
+              "description": "Require an exact (case-sensitive, whole-string) match for text/name/label."
+            },
+            "nth": {
+              "type": "number",
+              "description": "0-based index when several elements match (default: first visible match)."
+            },
+            "frame": {
+              "type": "string",
+              "description": "Search inside this iframe (CSS selector, name or URL substring)."
+            },
+            "within": {
+              "type": "string",
+              "description": "Restrict the search to descendants of this CSS selector (e.g. a dialog or panel)."
+            },
+            "toLeftOf": {
+              "type": "string",
+              "description": "Pick the match closest to the left of the element with this visible text."
+            },
+            "toRightOf": {
+              "type": "string",
+              "description": "Pick the match closest to the right of the element with this visible text."
+            },
+            "above": {
+              "type": "string",
+              "description": "Pick the match closest above the element with this visible text."
+            },
+            "below": {
+              "type": "string",
+              "description": "Pick the match closest below the element with this visible text."
+            },
+            "near": {
+              "type": "string",
+              "description": "Pick the match nearest to the element with this visible text."
+            },
+            "timeout": {
+              "type": "number",
+              "description": "Max time in ms to wait for the element (default from webcure.browser.actionTimeout)."
             },
             "button": {
               "type": "string",
@@ -169,27 +316,45 @@
                 "right",
                 "middle"
               ],
-              "default": "left"
+              "description": "Mouse button (default left)."
             },
             "double": {
               "type": "boolean",
-              "default": false
+              "description": "Double-click."
             },
-            "toLeftOf": {
-              "type": "string",
-              "description": "Find element to the left of this text."
+            "modifiers": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "Alt",
+                  "Control",
+                  "Meta",
+                  "Shift",
+                  "ControlOrMeta"
+                ]
+              },
+              "description": "Modifier keys to hold."
             },
-            "toRightOf": {
-              "type": "string",
-              "description": "Find element to the right of this text."
+            "force": {
+              "type": "boolean",
+              "description": "Skip actionability checks (use only for covered elements)."
             },
-            "above": {
-              "type": "string",
-              "description": "Find element above this text."
-            },
-            "below": {
-              "type": "string",
-              "description": "Find element below this text."
+            "waitAfter": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "string",
+                  "enum": [
+                    "load",
+                    "domcontentloaded",
+                    "networkidle"
+                  ]
+                }
+              ],
+              "description": "After the action, wait this many ms or for this load state."
             }
           }
         }
@@ -198,48 +363,93 @@
         "name": "explorer_hover",
         "tags": [
           "language-model-tools",
-          "webcure"
+          "webcure",
+          "browser"
         ],
         "toolReferenceName": "explorer_hover",
         "displayName": "Hover Element",
         "icon": "$(eye)",
         "canBeReferencedInPrompt": true,
-        "userDescription": "Hover over an element using ref, text, or selector with optional positional targeting.",
-        "modelDescription": "Hover over an element. Supports ref from explorer_find/snapshot, or direct text/selector with positional options. Use to reveal popovers or menus before clicking.",
+        "userDescription": "Hover the mouse over an element.",
+        "modelDescription": "Hover over an element (e.g. to open a hover menu or tooltip). Target the element with ref (from explorer_snapshot/explorer_find), or role+name, label, text, placeholder, testId or selector. Positional modifiers (toLeftOf, toRightOf, above, below, near), within and frame narrow ambiguous matches.",
         "inputSchema": {
           "type": "object",
           "properties": {
             "element": {
               "type": "string",
-              "description": "Human-readable element description."
+              "description": "Short human-readable description of the element (for logs and confirmations)."
             },
             "ref": {
               "type": "string",
-              "description": "Element reference from explorer_find or snapshot (e.g., 'e1', 'e2')."
-            },
-            "text": {
-              "type": "string",
-              "description": "Find element by visible text (alternative to ref)."
+              "description": "Element ref from explorer_snapshot (e.g. \"e12\", \"f1e3\") or explorer_find (e.g. \"w1\"). Most reliable option."
             },
             "selector": {
               "type": "string",
-              "description": "Find element by CSS/XPath selector (alternative to ref)."
+              "description": "CSS selector or XPath (prefix \"xpath=\" or start with \"//\")."
+            },
+            "text": {
+              "type": "string",
+              "description": "Visible text of the element (substring match unless exact=true)."
+            },
+            "role": {
+              "type": "string",
+              "description": "ARIA role, e.g. button, link, textbox, checkbox, combobox, tab, menuitem, row, cell."
+            },
+            "name": {
+              "type": "string",
+              "description": "Accessible name used together with role, e.g. role=button name=\"Save\"."
+            },
+            "label": {
+              "type": "string",
+              "description": "Text of the <label> or aria-label of a form field."
+            },
+            "placeholder": {
+              "type": "string",
+              "description": "Placeholder text of an input."
+            },
+            "testId": {
+              "type": "string",
+              "description": "data-testid attribute value."
+            },
+            "exact": {
+              "type": "boolean",
+              "description": "Require an exact (case-sensitive, whole-string) match for text/name/label."
+            },
+            "nth": {
+              "type": "number",
+              "description": "0-based index when several elements match (default: first visible match)."
+            },
+            "frame": {
+              "type": "string",
+              "description": "Search inside this iframe (CSS selector, name or URL substring)."
+            },
+            "within": {
+              "type": "string",
+              "description": "Restrict the search to descendants of this CSS selector (e.g. a dialog or panel)."
             },
             "toLeftOf": {
               "type": "string",
-              "description": "Find element to the left of this text."
+              "description": "Pick the match closest to the left of the element with this visible text."
             },
             "toRightOf": {
               "type": "string",
-              "description": "Find element to the right of this text."
+              "description": "Pick the match closest to the right of the element with this visible text."
             },
             "above": {
               "type": "string",
-              "description": "Find element above this text."
+              "description": "Pick the match closest above the element with this visible text."
             },
             "below": {
               "type": "string",
-              "description": "Find element below this text."
+              "description": "Pick the match closest below the element with this visible text."
+            },
+            "near": {
+              "type": "string",
+              "description": "Pick the match nearest to the element with this visible text."
+            },
+            "timeout": {
+              "type": "number",
+              "description": "Max time in ms to wait for the element (default from webcure.browser.actionTimeout)."
             }
           }
         }
@@ -248,62 +458,125 @@
         "name": "explorer_type",
         "tags": [
           "language-model-tools",
-          "webcure"
+          "webcure",
+          "browser"
         ],
         "toolReferenceName": "explorer_type",
         "displayName": "Type Text",
         "icon": "$(edit)",
         "canBeReferencedInPrompt": true,
-        "userDescription": "Type text into an input using ref, text, or selector with optional positional targeting.",
-        "modelDescription": "Type text into an input. Supports ref from explorer_find/snapshot, or direct text/selector with positional options (toLeftOf, toRightOf, above, below). Use 'value' parameter for the text to type.",
+        "userDescription": "Type text into an input.",
+        "modelDescription": "Fill an input/textarea/contenteditable with value (replaces existing text unless append=true). Target the element with ref (from explorer_snapshot/explorer_find), or role+name, label, text, placeholder, testId or selector. Positional modifiers (toLeftOf, toRightOf, above, below, near), within and frame narrow ambiguous matches. Use slowly=true for autocomplete fields that react to key events, submit=true to press Enter afterwards.",
         "inputSchema": {
           "type": "object",
           "properties": {
             "element": {
               "type": "string",
-              "description": "Human-readable element description."
+              "description": "Short human-readable description of the element (for logs and confirmations)."
             },
             "ref": {
               "type": "string",
-              "description": "Element reference from explorer_find or snapshot (e.g., 'e1', 'e2')."
-            },
-            "text": {
-              "type": "string",
-              "description": "Find element by visible text (alternative to ref)."
+              "description": "Element ref from explorer_snapshot (e.g. \"e12\", \"f1e3\") or explorer_find (e.g. \"w1\"). Most reliable option."
             },
             "selector": {
               "type": "string",
-              "description": "Find element by CSS/XPath selector (alternative to ref)."
+              "description": "CSS selector or XPath (prefix \"xpath=\" or start with \"//\")."
+            },
+            "text": {
+              "type": "string",
+              "description": "Visible text of the element (substring match unless exact=true)."
+            },
+            "role": {
+              "type": "string",
+              "description": "ARIA role, e.g. button, link, textbox, checkbox, combobox, tab, menuitem, row, cell."
+            },
+            "name": {
+              "type": "string",
+              "description": "Accessible name used together with role, e.g. role=button name=\"Save\"."
+            },
+            "label": {
+              "type": "string",
+              "description": "Text of the <label> or aria-label of a form field."
+            },
+            "placeholder": {
+              "type": "string",
+              "description": "Placeholder text of an input."
+            },
+            "testId": {
+              "type": "string",
+              "description": "data-testid attribute value."
+            },
+            "exact": {
+              "type": "boolean",
+              "description": "Require an exact (case-sensitive, whole-string) match for text/name/label."
+            },
+            "nth": {
+              "type": "number",
+              "description": "0-based index when several elements match (default: first visible match)."
+            },
+            "frame": {
+              "type": "string",
+              "description": "Search inside this iframe (CSS selector, name or URL substring)."
+            },
+            "within": {
+              "type": "string",
+              "description": "Restrict the search to descendants of this CSS selector (e.g. a dialog or panel)."
+            },
+            "toLeftOf": {
+              "type": "string",
+              "description": "Pick the match closest to the left of the element with this visible text."
+            },
+            "toRightOf": {
+              "type": "string",
+              "description": "Pick the match closest to the right of the element with this visible text."
+            },
+            "above": {
+              "type": "string",
+              "description": "Pick the match closest above the element with this visible text."
+            },
+            "below": {
+              "type": "string",
+              "description": "Pick the match closest below the element with this visible text."
+            },
+            "near": {
+              "type": "string",
+              "description": "Pick the match nearest to the element with this visible text."
+            },
+            "timeout": {
+              "type": "number",
+              "description": "Max time in ms to wait for the element (default from webcure.browser.actionTimeout)."
             },
             "value": {
               "type": "string",
-              "description": "Text to type into the element."
+              "description": "Text to enter."
             },
             "submit": {
               "type": "boolean",
-              "default": false,
               "description": "Press Enter after typing."
             },
             "slowly": {
               "type": "boolean",
-              "default": false,
-              "description": "Type one character at a time."
+              "description": "Type one character at a time (triggers key handlers / autocomplete)."
             },
-            "toLeftOf": {
-              "type": "string",
-              "description": "Find element to the left of this text."
+            "append": {
+              "type": "boolean",
+              "description": "Append to the existing value instead of replacing it."
             },
-            "toRightOf": {
-              "type": "string",
-              "description": "Find element to the right of this text."
-            },
-            "above": {
-              "type": "string",
-              "description": "Find element above this text."
-            },
-            "below": {
-              "type": "string",
-              "description": "Find element below this text."
+            "waitAfter": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "string",
+                  "enum": [
+                    "load",
+                    "domcontentloaded",
+                    "networkidle"
+                  ]
+                }
+              ],
+              "description": "After the action, wait this many ms or for this load state."
             }
           },
           "required": [
@@ -315,57 +588,101 @@
         "name": "explorer_type_from_file",
         "tags": [
           "language-model-tools",
-          "webcure"
+          "webcure",
+          "browser"
         ],
         "toolReferenceName": "explorer_type_from_file",
         "displayName": "Type Text from File",
         "icon": "$(file-code)",
         "canBeReferencedInPrompt": true,
-        "userDescription": "Type large text content from a file (SQL, JSON, etc.) into an input element.",
-        "modelDescription": "Type text from a file into an input. Supports ref from explorer_find, or text/selector with positional options. Use for large content like SQL queries, JSON, or any text file.",
+        "userDescription": "Type the contents of a file into an input.",
+        "modelDescription": "Fill an input with the contents of a local file (e.g. a long JSON or SQL body). Target the element with ref (from explorer_snapshot/explorer_find), or role+name, label, text, placeholder, testId or selector. Positional modifiers (toLeftOf, toRightOf, above, below, near), within and frame narrow ambiguous matches.",
         "inputSchema": {
           "type": "object",
           "properties": {
+            "element": {
+              "type": "string",
+              "description": "Short human-readable description of the element (for logs and confirmations)."
+            },
             "ref": {
               "type": "string",
-              "description": "Element reference from explorer_find (e.g., 'e1', 'e2')."
-            },
-            "text": {
-              "type": "string",
-              "description": "Find element by visible text (alternative to ref)."
+              "description": "Element ref from explorer_snapshot (e.g. \"e12\", \"f1e3\") or explorer_find (e.g. \"w1\"). Most reliable option."
             },
             "selector": {
               "type": "string",
-              "description": "Find element by CSS selector (alternative to ref)."
+              "description": "CSS selector or XPath (prefix \"xpath=\" or start with \"//\")."
             },
-            "element": {
+            "text": {
               "type": "string",
-              "description": "Human-readable element description for confirmation."
+              "description": "Visible text of the element (substring match unless exact=true)."
             },
-            "filePath": {
+            "role": {
               "type": "string",
-              "description": "Absolute path to file containing text to type."
+              "description": "ARIA role, e.g. button, link, textbox, checkbox, combobox, tab, menuitem, row, cell."
             },
-            "submit": {
+            "name": {
+              "type": "string",
+              "description": "Accessible name used together with role, e.g. role=button name=\"Save\"."
+            },
+            "label": {
+              "type": "string",
+              "description": "Text of the <label> or aria-label of a form field."
+            },
+            "placeholder": {
+              "type": "string",
+              "description": "Placeholder text of an input."
+            },
+            "testId": {
+              "type": "string",
+              "description": "data-testid attribute value."
+            },
+            "exact": {
               "type": "boolean",
-              "default": false,
-              "description": "Press Enter after typing."
+              "description": "Require an exact (case-sensitive, whole-string) match for text/name/label."
+            },
+            "nth": {
+              "type": "number",
+              "description": "0-based index when several elements match (default: first visible match)."
+            },
+            "frame": {
+              "type": "string",
+              "description": "Search inside this iframe (CSS selector, name or URL substring)."
+            },
+            "within": {
+              "type": "string",
+              "description": "Restrict the search to descendants of this CSS selector (e.g. a dialog or panel)."
             },
             "toLeftOf": {
               "type": "string",
-              "description": "Find element to the left of this text."
+              "description": "Pick the match closest to the left of the element with this visible text."
             },
             "toRightOf": {
               "type": "string",
-              "description": "Find element to the right of this text."
+              "description": "Pick the match closest to the right of the element with this visible text."
             },
             "above": {
               "type": "string",
-              "description": "Find element above this text."
+              "description": "Pick the match closest above the element with this visible text."
             },
             "below": {
               "type": "string",
-              "description": "Find element below this text."
+              "description": "Pick the match closest below the element with this visible text."
+            },
+            "near": {
+              "type": "string",
+              "description": "Pick the match nearest to the element with this visible text."
+            },
+            "timeout": {
+              "type": "number",
+              "description": "Max time in ms to wait for the element (default from webcure.browser.actionTimeout)."
+            },
+            "filePath": {
+              "type": "string",
+              "description": "Path to the file (absolute, ~/, or relative to the workspace)."
+            },
+            "submit": {
+              "type": "boolean",
+              "description": "Press Enter after typing."
             }
           },
           "required": [
@@ -374,101 +691,108 @@
         }
       },
       {
-        "name": "explorer_wait_for",
+        "name": "explorer_press_key",
         "tags": [
           "language-model-tools",
-          "webcure"
+          "webcure",
+          "browser"
         ],
-        "toolReferenceName": "explorer_wait_for",
-        "displayName": "Wait For",
-        "icon": "$(clock)",
+        "toolReferenceName": "explorer_press_key",
+        "displayName": "Press Key",
+        "icon": "$(keyboard)",
         "canBeReferencedInPrompt": true,
-        "userDescription": "Wait for text to appear/disappear or for a given time.",
-        "modelDescription": "Wait until a specific text appears or disappears on the page, or wait for a fixed number of seconds. Use to handle loading states.",
-        "inputSchema": {
-          "type": "object",
-          "properties": {
-            "time": {
-              "type": "number",
-              "description": "Seconds to wait."
-            },
-            "text": {
-              "type": "string",
-              "description": "Text to wait for."
-            },
-            "textGone": {
-              "type": "string",
-              "description": "Text to wait to disappear."
-            },
-            "timeout": {
-              "type": "number",
-              "default": 30000,
-              "description": "Max wait time in ms."
-            }
-          }
-        }
-      },
-      {
-        "name": "explorer_wait_for_element",
-        "tags": [
-          "language-model-tools",
-          "webcure"
-        ],
-        "toolReferenceName": "explorer_wait_for_element",
-        "displayName": "Wait For Element",
-        "icon": "$(watch)",
-        "canBeReferencedInPrompt": true,
-        "userDescription": "Wait for an element to become visible, hidden, attached, or detached.",
-        "modelDescription": "Wait for an element to reach a specific state (visible, hidden, attached, detached). Supports unified targeting: ref, text, or CSS/XPath selector with positional options.",
+        "userDescription": "Press a key or key combination.",
+        "modelDescription": "Press a key (Enter, Tab, Escape, ArrowDown, Control+A, Meta+K …). If a target is given the element is focused first; otherwise the key goes to the focused element.",
         "inputSchema": {
           "type": "object",
           "properties": {
             "element": {
               "type": "string",
-              "description": "Human-readable element description."
+              "description": "Short human-readable description of the element (for logs and confirmations)."
             },
             "ref": {
               "type": "string",
-              "description": "Element reference from explorer_find or snapshot."
-            },
-            "text": {
-              "type": "string",
-              "description": "Find element by visible text."
+              "description": "Element ref from explorer_snapshot (e.g. \"e12\", \"f1e3\") or explorer_find (e.g. \"w1\"). Most reliable option."
             },
             "selector": {
               "type": "string",
-              "description": "Find element by CSS/XPath selector."
+              "description": "CSS selector or XPath (prefix \"xpath=\" or start with \"//\")."
+            },
+            "text": {
+              "type": "string",
+              "description": "Visible text of the element (substring match unless exact=true)."
+            },
+            "role": {
+              "type": "string",
+              "description": "ARIA role, e.g. button, link, textbox, checkbox, combobox, tab, menuitem, row, cell."
+            },
+            "name": {
+              "type": "string",
+              "description": "Accessible name used together with role, e.g. role=button name=\"Save\"."
+            },
+            "label": {
+              "type": "string",
+              "description": "Text of the <label> or aria-label of a form field."
+            },
+            "placeholder": {
+              "type": "string",
+              "description": "Placeholder text of an input."
+            },
+            "testId": {
+              "type": "string",
+              "description": "data-testid attribute value."
+            },
+            "exact": {
+              "type": "boolean",
+              "description": "Require an exact (case-sensitive, whole-string) match for text/name/label."
+            },
+            "nth": {
+              "type": "number",
+              "description": "0-based index when several elements match (default: first visible match)."
+            },
+            "frame": {
+              "type": "string",
+              "description": "Search inside this iframe (CSS selector, name or URL substring)."
+            },
+            "within": {
+              "type": "string",
+              "description": "Restrict the search to descendants of this CSS selector (e.g. a dialog or panel)."
             },
             "toLeftOf": {
-              "type": "string"
+              "type": "string",
+              "description": "Pick the match closest to the left of the element with this visible text."
             },
             "toRightOf": {
-              "type": "string"
+              "type": "string",
+              "description": "Pick the match closest to the right of the element with this visible text."
             },
             "above": {
-              "type": "string"
+              "type": "string",
+              "description": "Pick the match closest above the element with this visible text."
             },
             "below": {
-              "type": "string"
-            },
-            "state": {
               "type": "string",
-              "enum": [
-                "visible",
-                "hidden",
-                "attached",
-                "detached"
-              ],
-              "description": "What state to wait for."
+              "description": "Pick the match closest below the element with this visible text."
+            },
+            "near": {
+              "type": "string",
+              "description": "Pick the match nearest to the element with this visible text."
             },
             "timeout": {
               "type": "number",
-              "default": 30000,
-              "description": "Max wait time in ms."
+              "description": "Max time in ms to wait for the element (default from webcure.browser.actionTimeout)."
+            },
+            "key": {
+              "type": "string",
+              "description": "Key or combination, Playwright syntax (e.g. \"Enter\", \"Shift+Tab\", \"ControlOrMeta+A\")."
+            },
+            "repeat": {
+              "type": "number",
+              "description": "Press the key this many times (default 1)."
             }
           },
           "required": [
-            "state"
+            "key"
           ]
         }
       },
@@ -476,47 +800,107 @@
         "name": "explorer_select_option",
         "tags": [
           "language-model-tools",
-          "webcure"
+          "webcure",
+          "browser"
         ],
         "toolReferenceName": "explorer_select_option",
         "displayName": "Select Option",
         "icon": "$(list-selection)",
         "canBeReferencedInPrompt": true,
-        "userDescription": "Select an option from a dropdown using ref, text, or selector.",
-        "modelDescription": "Select options in a dropdown. Supports ref from explorer_find/snapshot, or direct text/selector with positional options.",
+        "userDescription": "Choose option(s) in a dropdown.",
+        "modelDescription": "Select option(s) in a <select> by value or label. For custom (React/MUI/Saviynt) dropdowns it opens the combobox and clicks the matching option. Target the element with ref (from explorer_snapshot/explorer_find), or role+name, label, text, placeholder, testId or selector. Positional modifiers (toLeftOf, toRightOf, above, below, near), within and frame narrow ambiguous matches.",
         "inputSchema": {
           "type": "object",
           "properties": {
             "element": {
-              "type": "string"
+              "type": "string",
+              "description": "Short human-readable description of the element (for logs and confirmations)."
             },
             "ref": {
-              "type": "string"
-            },
-            "text": {
-              "type": "string"
+              "type": "string",
+              "description": "Element ref from explorer_snapshot (e.g. \"e12\", \"f1e3\") or explorer_find (e.g. \"w1\"). Most reliable option."
             },
             "selector": {
-              "type": "string"
+              "type": "string",
+              "description": "CSS selector or XPath (prefix \"xpath=\" or start with \"//\")."
             },
-            "values": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              },
-              "description": "Values or labels to select."
+            "text": {
+              "type": "string",
+              "description": "Visible text of the element (substring match unless exact=true)."
+            },
+            "role": {
+              "type": "string",
+              "description": "ARIA role, e.g. button, link, textbox, checkbox, combobox, tab, menuitem, row, cell."
+            },
+            "name": {
+              "type": "string",
+              "description": "Accessible name used together with role, e.g. role=button name=\"Save\"."
+            },
+            "label": {
+              "type": "string",
+              "description": "Text of the <label> or aria-label of a form field."
+            },
+            "placeholder": {
+              "type": "string",
+              "description": "Placeholder text of an input."
+            },
+            "testId": {
+              "type": "string",
+              "description": "data-testid attribute value."
+            },
+            "exact": {
+              "type": "boolean",
+              "description": "Require an exact (case-sensitive, whole-string) match for text/name/label."
+            },
+            "nth": {
+              "type": "number",
+              "description": "0-based index when several elements match (default: first visible match)."
+            },
+            "frame": {
+              "type": "string",
+              "description": "Search inside this iframe (CSS selector, name or URL substring)."
+            },
+            "within": {
+              "type": "string",
+              "description": "Restrict the search to descendants of this CSS selector (e.g. a dialog or panel)."
             },
             "toLeftOf": {
-              "type": "string"
+              "type": "string",
+              "description": "Pick the match closest to the left of the element with this visible text."
             },
             "toRightOf": {
-              "type": "string"
+              "type": "string",
+              "description": "Pick the match closest to the right of the element with this visible text."
             },
             "above": {
-              "type": "string"
+              "type": "string",
+              "description": "Pick the match closest above the element with this visible text."
             },
             "below": {
-              "type": "string"
+              "type": "string",
+              "description": "Pick the match closest below the element with this visible text."
+            },
+            "near": {
+              "type": "string",
+              "description": "Pick the match nearest to the element with this visible text."
+            },
+            "timeout": {
+              "type": "number",
+              "description": "Max time in ms to wait for the element (default from webcure.browser.actionTimeout)."
+            },
+            "values": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              ],
+              "description": "Option value(s) or visible label(s)."
             }
           },
           "required": [
@@ -528,24 +912,99 @@
         "name": "explorer_fill_form",
         "tags": [
           "language-model-tools",
-          "webcure"
+          "webcure",
+          "browser"
         ],
         "toolReferenceName": "explorer_fill_form",
         "displayName": "Fill Form",
         "icon": "$(symbol-keyword)",
         "canBeReferencedInPrompt": true,
-        "userDescription": "Fill multiple form fields using refs from the snapshot.",
-        "modelDescription": "Fill many fields at once using refs from explorer_snapshot. Values for checkbox should be 'true'/'false'.",
+        "userDescription": "Fill several form fields at once.",
+        "modelDescription": "Fill multiple fields in one call. Each field has a target (ref, label, name, placeholder, selector …) and a value; type is inferred (textbox, checkbox, radio, combobox, slider) unless given. Optional submit target is clicked at the end.",
         "inputSchema": {
           "type": "object",
           "properties": {
             "fields": {
               "type": "array",
+              "description": "Fields to fill, in order.",
               "items": {
                 "type": "object",
                 "properties": {
+                  "element": {
+                    "type": "string",
+                    "description": "Short human-readable description of the element (for logs and confirmations)."
+                  },
+                  "ref": {
+                    "type": "string",
+                    "description": "Element ref from explorer_snapshot (e.g. \"e12\", \"f1e3\") or explorer_find (e.g. \"w1\"). Most reliable option."
+                  },
+                  "selector": {
+                    "type": "string",
+                    "description": "CSS selector or XPath (prefix \"xpath=\" or start with \"//\")."
+                  },
+                  "text": {
+                    "type": "string",
+                    "description": "Visible text of the element (substring match unless exact=true)."
+                  },
+                  "role": {
+                    "type": "string",
+                    "description": "ARIA role, e.g. button, link, textbox, checkbox, combobox, tab, menuitem, row, cell."
+                  },
                   "name": {
-                    "type": "string"
+                    "type": "string",
+                    "description": "Accessible name used together with role, e.g. role=button name=\"Save\"."
+                  },
+                  "label": {
+                    "type": "string",
+                    "description": "Text of the <label> or aria-label of a form field."
+                  },
+                  "placeholder": {
+                    "type": "string",
+                    "description": "Placeholder text of an input."
+                  },
+                  "testId": {
+                    "type": "string",
+                    "description": "data-testid attribute value."
+                  },
+                  "exact": {
+                    "type": "boolean",
+                    "description": "Require an exact (case-sensitive, whole-string) match for text/name/label."
+                  },
+                  "nth": {
+                    "type": "number",
+                    "description": "0-based index when several elements match (default: first visible match)."
+                  },
+                  "frame": {
+                    "type": "string",
+                    "description": "Search inside this iframe (CSS selector, name or URL substring)."
+                  },
+                  "within": {
+                    "type": "string",
+                    "description": "Restrict the search to descendants of this CSS selector (e.g. a dialog or panel)."
+                  },
+                  "toLeftOf": {
+                    "type": "string",
+                    "description": "Pick the match closest to the left of the element with this visible text."
+                  },
+                  "toRightOf": {
+                    "type": "string",
+                    "description": "Pick the match closest to the right of the element with this visible text."
+                  },
+                  "above": {
+                    "type": "string",
+                    "description": "Pick the match closest above the element with this visible text."
+                  },
+                  "below": {
+                    "type": "string",
+                    "description": "Pick the match closest below the element with this visible text."
+                  },
+                  "near": {
+                    "type": "string",
+                    "description": "Pick the match nearest to the element with this visible text."
+                  },
+                  "timeout": {
+                    "type": "number",
+                    "description": "Max time in ms to wait for the element (default from webcure.browser.actionTimeout)."
                   },
                   "type": {
                     "type": "string",
@@ -553,22 +1012,111 @@
                       "textbox",
                       "checkbox",
                       "radio",
-                      "combobox"
-                    ]
-                  },
-                  "ref": {
-                    "type": "string"
+                      "combobox",
+                      "slider"
+                    ],
+                    "description": "Field kind (inferred when omitted)."
                   },
                   "value": {
-                    "type": "string"
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ],
+                    "description": "Value; true/false for checkboxes."
                   }
                 },
                 "required": [
-                  "name",
-                  "type",
-                  "ref",
                   "value"
                 ]
+              }
+            },
+            "submit": {
+              "type": "object",
+              "description": "Optional target to click after filling (e.g. {\"role\":\"button\",\"name\":\"Save\"}).",
+              "properties": {
+                "element": {
+                  "type": "string",
+                  "description": "Short human-readable description of the element (for logs and confirmations)."
+                },
+                "ref": {
+                  "type": "string",
+                  "description": "Element ref from explorer_snapshot (e.g. \"e12\", \"f1e3\") or explorer_find (e.g. \"w1\"). Most reliable option."
+                },
+                "selector": {
+                  "type": "string",
+                  "description": "CSS selector or XPath (prefix \"xpath=\" or start with \"//\")."
+                },
+                "text": {
+                  "type": "string",
+                  "description": "Visible text of the element (substring match unless exact=true)."
+                },
+                "role": {
+                  "type": "string",
+                  "description": "ARIA role, e.g. button, link, textbox, checkbox, combobox, tab, menuitem, row, cell."
+                },
+                "name": {
+                  "type": "string",
+                  "description": "Accessible name used together with role, e.g. role=button name=\"Save\"."
+                },
+                "label": {
+                  "type": "string",
+                  "description": "Text of the <label> or aria-label of a form field."
+                },
+                "placeholder": {
+                  "type": "string",
+                  "description": "Placeholder text of an input."
+                },
+                "testId": {
+                  "type": "string",
+                  "description": "data-testid attribute value."
+                },
+                "exact": {
+                  "type": "boolean",
+                  "description": "Require an exact (case-sensitive, whole-string) match for text/name/label."
+                },
+                "nth": {
+                  "type": "number",
+                  "description": "0-based index when several elements match (default: first visible match)."
+                },
+                "frame": {
+                  "type": "string",
+                  "description": "Search inside this iframe (CSS selector, name or URL substring)."
+                },
+                "within": {
+                  "type": "string",
+                  "description": "Restrict the search to descendants of this CSS selector (e.g. a dialog or panel)."
+                },
+                "toLeftOf": {
+                  "type": "string",
+                  "description": "Pick the match closest to the left of the element with this visible text."
+                },
+                "toRightOf": {
+                  "type": "string",
+                  "description": "Pick the match closest to the right of the element with this visible text."
+                },
+                "above": {
+                  "type": "string",
+                  "description": "Pick the match closest above the element with this visible text."
+                },
+                "below": {
+                  "type": "string",
+                  "description": "Pick the match closest below the element with this visible text."
+                },
+                "near": {
+                  "type": "string",
+                  "description": "Pick the match nearest to the element with this visible text."
+                },
+                "timeout": {
+                  "type": "number",
+                  "description": "Max time in ms to wait for the element (default from webcure.browser.actionTimeout)."
+                }
               }
             }
           },
@@ -578,197 +1126,191 @@
         }
       },
       {
-        "name": "explorer_take_screenshot",
-        "tags": [
-          "language-model-tools",
-          "webcure"
-        ],
-        "toolReferenceName": "explorer_take_screenshot",
-        "displayName": "Take Screenshot",
-        "icon": "$(device-camera)",
-        "canBeReferencedInPrompt": true,
-        "userDescription": "Capture a screenshot of the current page or a specific element.",
-        "modelDescription": "Save a screenshot to a file. Optionally specify outputPath, or screenshot a specific element using its ref.",
-        "inputSchema": {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "enum": [
-                "png",
-                "jpeg"
-              ],
-              "default": "png"
-            },
-            "fullPage": {
-              "type": "boolean",
-              "default": false
-            },
-            "element": {
-              "type": "string"
-            },
-            "ref": {
-              "type": "string"
-            },
-            "outputPath": {
-              "type": "string",
-              "description": "Optional file path to save screenshot."
-            }
-          }
-        }
-      },
-      {
-        "name": "explorer_close",
-        "tags": [
-          "language-model-tools",
-          "webcure"
-        ],
-        "toolReferenceName": "explorer_close",
-        "displayName": "Close Browser",
-        "icon": "$(close-all)",
-        "canBeReferencedInPrompt": true,
-        "userDescription": "Close the current browser page and dispose resources.",
-        "modelDescription": "Close the page. Subsequent tools will re-open a new page automatically.",
-        "inputSchema": {
-          "type": "object",
-          "properties": {}
-        }
-      },
-      {
-        "name": "explorer_console_messages",
-        "tags": [
-          "language-model-tools",
-          "webcure"
-        ],
-        "toolReferenceName": "explorer_console_messages",
-        "displayName": "Get Console Messages",
-        "icon": "$(output)",
-        "canBeReferencedInPrompt": true,
-        "userDescription": "Return recent console messages from the page.",
-        "modelDescription": "Returns all console messages since page creation. Filter to only errors if requested.",
-        "inputSchema": {
-          "type": "object",
-          "properties": {
-            "onlyErrors": {
-              "type": "boolean"
-            }
-          }
-        }
-      },
-      {
         "name": "explorer_drag",
         "tags": [
           "language-model-tools",
-          "webcure"
+          "webcure",
+          "browser"
         ],
         "toolReferenceName": "explorer_drag",
         "displayName": "Drag And Drop",
         "icon": "$(grabber)",
         "canBeReferencedInPrompt": true,
-        "userDescription": "Drag from one element to another using refs from the snapshot.",
-        "modelDescription": "Perform drag and drop between two elements using their refs from explorer_snapshot.",
+        "userDescription": "Drag one element onto another.",
+        "modelDescription": "Drag the start element onto the end element. Each side can be given by ref, selector or text.",
         "inputSchema": {
           "type": "object",
           "properties": {
             "startElement": {
-              "type": "string"
+              "type": "string",
+              "description": "Description of the source element."
             },
             "startRef": {
-              "type": "string"
+              "type": "string",
+              "description": "Ref of the source element."
+            },
+            "startSelector": {
+              "type": "string",
+              "description": "Selector of the source element."
+            },
+            "startText": {
+              "type": "string",
+              "description": "Visible text of the source element."
             },
             "endElement": {
-              "type": "string"
+              "type": "string",
+              "description": "Description of the drop target."
             },
             "endRef": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "startElement",
-            "startRef",
-            "endElement",
-            "endRef"
-          ]
-        }
-      },
-      {
-        "name": "explorer_evaluate",
-        "tags": [
-          "language-model-tools",
-          "webcure"
-        ],
-        "toolReferenceName": "explorer_evaluate",
-        "displayName": "Evaluate Script",
-        "icon": "$(code)",
-        "canBeReferencedInPrompt": true,
-        "userDescription": "Evaluate JavaScript in the page context or on an element.",
-        "modelDescription": "Evaluate JavaScript expression on page or element. Optionally use ref from explorer_snapshot.",
-        "inputSchema": {
-          "type": "object",
-          "properties": {
-            "function": {
               "type": "string",
-              "description": "Function expression like (el)=>el.textContent"
+              "description": "Ref of the drop target."
             },
-            "element": {
-              "type": "string"
+            "endSelector": {
+              "type": "string",
+              "description": "Selector of the drop target."
             },
-            "ref": {
-              "type": "string"
+            "endText": {
+              "type": "string",
+              "description": "Visible text of the drop target."
             }
-          },
-          "required": [
-            "function"
-          ]
+          }
         }
       },
       {
         "name": "explorer_file_upload",
         "tags": [
           "language-model-tools",
-          "webcure"
+          "webcure",
+          "browser"
         ],
         "toolReferenceName": "explorer_file_upload",
         "displayName": "Upload File",
         "icon": "$(cloud-upload)",
         "canBeReferencedInPrompt": true,
-        "userDescription": "Upload one or more files via file input or the file chooser.",
-        "modelDescription": "Upload files. If selector is omitted, will wait for a file chooser. Paths must be absolute.",
+        "userDescription": "Upload file(s) through a file input or chooser.",
+        "modelDescription": "Upload local file(s). With a target, the element is clicked and the file chooser answered (works for styled \"Browse\" buttons); without one, the first <input type=file> is used.",
         "inputSchema": {
           "type": "object",
           "properties": {
+            "element": {
+              "type": "string",
+              "description": "Short human-readable description of the element (for logs and confirmations)."
+            },
+            "ref": {
+              "type": "string",
+              "description": "Element ref from explorer_snapshot (e.g. \"e12\", \"f1e3\") or explorer_find (e.g. \"w1\"). Most reliable option."
+            },
             "selector": {
-              "type": "string"
+              "type": "string",
+              "description": "CSS selector or XPath (prefix \"xpath=\" or start with \"//\")."
+            },
+            "text": {
+              "type": "string",
+              "description": "Visible text of the element (substring match unless exact=true)."
+            },
+            "role": {
+              "type": "string",
+              "description": "ARIA role, e.g. button, link, textbox, checkbox, combobox, tab, menuitem, row, cell."
+            },
+            "name": {
+              "type": "string",
+              "description": "Accessible name used together with role, e.g. role=button name=\"Save\"."
+            },
+            "label": {
+              "type": "string",
+              "description": "Text of the <label> or aria-label of a form field."
+            },
+            "placeholder": {
+              "type": "string",
+              "description": "Placeholder text of an input."
+            },
+            "testId": {
+              "type": "string",
+              "description": "data-testid attribute value."
+            },
+            "exact": {
+              "type": "boolean",
+              "description": "Require an exact (case-sensitive, whole-string) match for text/name/label."
+            },
+            "nth": {
+              "type": "number",
+              "description": "0-based index when several elements match (default: first visible match)."
+            },
+            "frame": {
+              "type": "string",
+              "description": "Search inside this iframe (CSS selector, name or URL substring)."
+            },
+            "within": {
+              "type": "string",
+              "description": "Restrict the search to descendants of this CSS selector (e.g. a dialog or panel)."
+            },
+            "toLeftOf": {
+              "type": "string",
+              "description": "Pick the match closest to the left of the element with this visible text."
+            },
+            "toRightOf": {
+              "type": "string",
+              "description": "Pick the match closest to the right of the element with this visible text."
+            },
+            "above": {
+              "type": "string",
+              "description": "Pick the match closest above the element with this visible text."
+            },
+            "below": {
+              "type": "string",
+              "description": "Pick the match closest below the element with this visible text."
+            },
+            "near": {
+              "type": "string",
+              "description": "Pick the match nearest to the element with this visible text."
+            },
+            "timeout": {
+              "type": "number",
+              "description": "Max time in ms to wait for the element (default from webcure.browser.actionTimeout)."
             },
             "paths": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              ],
+              "description": "File path(s): absolute, ~/ or workspace-relative."
             }
-          }
+          },
+          "required": [
+            "paths"
+          ]
         }
       },
       {
         "name": "explorer_handle_dialog",
         "tags": [
           "language-model-tools",
-          "webcure"
+          "webcure",
+          "browser"
         ],
         "toolReferenceName": "explorer_handle_dialog",
         "displayName": "Handle Dialog",
         "icon": "$(comment)",
         "canBeReferencedInPrompt": true,
-        "userDescription": "Accept or dismiss the most recent alert/confirm/prompt dialog.",
-        "modelDescription": "Handle a dialog that is currently open.",
+        "userDescription": "Accept or dismiss alert/confirm/prompt dialogs.",
+        "modelDescription": "Set how the next JavaScript dialog (alert/confirm/prompt/beforeunload) is answered, and report the last dialog seen. Call it before the action that opens the dialog.",
         "inputSchema": {
           "type": "object",
           "properties": {
             "accept": {
-              "type": "boolean"
+              "type": "boolean",
+              "description": "Accept (true) or dismiss (false)."
             },
             "promptText": {
-              "type": "string"
+              "type": "string",
+              "description": "Text to enter for prompt() dialogs."
             }
           },
           "required": [
@@ -777,60 +1319,322 @@
         }
       },
       {
-        "name": "explorer_navigate_back",
+        "name": "explorer_interact",
         "tags": [
           "language-model-tools",
-          "webcure"
+          "webcure",
+          "browser"
         ],
-        "toolReferenceName": "explorer_navigate_back",
-        "displayName": "Navigate Back",
-        "icon": "$(arrow-left)",
+        "toolReferenceName": "explorer_interact",
+        "displayName": "Interact with Element",
+        "icon": "$(play)",
         "canBeReferencedInPrompt": true,
-        "userDescription": "Go back to the previous page.",
-        "modelDescription": "Go back to the previous page in history.",
-        "inputSchema": {
-          "type": "object",
-          "properties": {}
-        }
-      },
-      {
-        "name": "explorer_network_requests",
-        "tags": [
-          "language-model-tools",
-          "webcure"
-        ],
-        "toolReferenceName": "explorer_network_requests",
-        "displayName": "Get Network Requests",
-        "icon": "$(rss)",
-        "canBeReferencedInPrompt": true,
-        "userDescription": "Return recent network requests.",
-        "modelDescription": "Returns all network requests observed since page creation.",
-        "inputSchema": {
-          "type": "object",
-          "properties": {}
-        }
-      },
-      {
-        "name": "explorer_press_key",
-        "tags": [
-          "language-model-tools",
-          "webcure"
-        ],
-        "toolReferenceName": "explorer_press_key",
-        "displayName": "Press Key",
-        "icon": "$(keyboard)",
-        "canBeReferencedInPrompt": true,
-        "userDescription": "Press a key on the keyboard.",
-        "modelDescription": "Press a key, e.g. Enter, ArrowLeft, a.",
+        "userDescription": "Perform an action (click, type, check, select …) on an element.",
+        "modelDescription": "Generic element action: click, dblclick, rightclick, type/fill (replace), append, hover, clear, select, focus, blur, check, uncheck, press (value = key), scrollIntoView. Target the element with ref (from explorer_snapshot/explorer_find), or role+name, label, text, placeholder, testId or selector. Positional modifiers (toLeftOf, toRightOf, above, below, near), within and frame narrow ambiguous matches.",
         "inputSchema": {
           "type": "object",
           "properties": {
-            "key": {
-              "type": "string"
+            "element": {
+              "type": "string",
+              "description": "Short human-readable description of the element (for logs and confirmations)."
+            },
+            "ref": {
+              "type": "string",
+              "description": "Element ref from explorer_snapshot (e.g. \"e12\", \"f1e3\") or explorer_find (e.g. \"w1\"). Most reliable option."
+            },
+            "selector": {
+              "type": "string",
+              "description": "CSS selector or XPath (prefix \"xpath=\" or start with \"//\")."
+            },
+            "text": {
+              "type": "string",
+              "description": "Visible text of the element (substring match unless exact=true)."
+            },
+            "role": {
+              "type": "string",
+              "description": "ARIA role, e.g. button, link, textbox, checkbox, combobox, tab, menuitem, row, cell."
+            },
+            "name": {
+              "type": "string",
+              "description": "Accessible name used together with role, e.g. role=button name=\"Save\"."
+            },
+            "label": {
+              "type": "string",
+              "description": "Text of the <label> or aria-label of a form field."
+            },
+            "placeholder": {
+              "type": "string",
+              "description": "Placeholder text of an input."
+            },
+            "testId": {
+              "type": "string",
+              "description": "data-testid attribute value."
+            },
+            "exact": {
+              "type": "boolean",
+              "description": "Require an exact (case-sensitive, whole-string) match for text/name/label."
+            },
+            "nth": {
+              "type": "number",
+              "description": "0-based index when several elements match (default: first visible match)."
+            },
+            "frame": {
+              "type": "string",
+              "description": "Search inside this iframe (CSS selector, name or URL substring)."
+            },
+            "within": {
+              "type": "string",
+              "description": "Restrict the search to descendants of this CSS selector (e.g. a dialog or panel)."
+            },
+            "toLeftOf": {
+              "type": "string",
+              "description": "Pick the match closest to the left of the element with this visible text."
+            },
+            "toRightOf": {
+              "type": "string",
+              "description": "Pick the match closest to the right of the element with this visible text."
+            },
+            "above": {
+              "type": "string",
+              "description": "Pick the match closest above the element with this visible text."
+            },
+            "below": {
+              "type": "string",
+              "description": "Pick the match closest below the element with this visible text."
+            },
+            "near": {
+              "type": "string",
+              "description": "Pick the match nearest to the element with this visible text."
+            },
+            "timeout": {
+              "type": "number",
+              "description": "Max time in ms to wait for the element (default from webcure.browser.actionTimeout)."
+            },
+            "action": {
+              "type": "string",
+              "enum": [
+                "click",
+                "dblclick",
+                "rightclick",
+                "type",
+                "fill",
+                "append",
+                "hover",
+                "clear",
+                "select",
+                "focus",
+                "blur",
+                "check",
+                "uncheck",
+                "press",
+                "scrollIntoView"
+              ],
+              "description": "Action to perform."
+            },
+            "value": {
+              "type": "string",
+              "description": "Text for type/fill/append, option for select, key for press."
+            },
+            "waitAfter": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "string",
+                  "enum": [
+                    "load",
+                    "domcontentloaded",
+                    "networkidle"
+                  ]
+                }
+              ],
+              "description": "After the action, wait this many ms or for this load state."
             }
           },
           "required": [
-            "key"
+            "action"
+          ]
+        }
+      },
+      {
+        "name": "explorer_scroll",
+        "tags": [
+          "language-model-tools",
+          "webcure",
+          "browser"
+        ],
+        "toolReferenceName": "explorer_scroll",
+        "displayName": "Scroll",
+        "icon": "$(fold-down)",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Scroll the page, a container, or an element into view.",
+        "modelDescription": "Scroll the page (or the container selector, e.g. a grid body) by direction/amount, to top/bottom, or scroll a target element into view (to=element or just give a target). Useful for virtualized grids that load rows on scroll.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "element": {
+              "type": "string",
+              "description": "Short human-readable description of the element (for logs and confirmations)."
+            },
+            "ref": {
+              "type": "string",
+              "description": "Element ref from explorer_snapshot (e.g. \"e12\", \"f1e3\") or explorer_find (e.g. \"w1\"). Most reliable option."
+            },
+            "selector": {
+              "type": "string",
+              "description": "CSS selector or XPath (prefix \"xpath=\" or start with \"//\")."
+            },
+            "text": {
+              "type": "string",
+              "description": "Visible text of the element (substring match unless exact=true)."
+            },
+            "role": {
+              "type": "string",
+              "description": "ARIA role, e.g. button, link, textbox, checkbox, combobox, tab, menuitem, row, cell."
+            },
+            "name": {
+              "type": "string",
+              "description": "Accessible name used together with role, e.g. role=button name=\"Save\"."
+            },
+            "label": {
+              "type": "string",
+              "description": "Text of the <label> or aria-label of a form field."
+            },
+            "placeholder": {
+              "type": "string",
+              "description": "Placeholder text of an input."
+            },
+            "testId": {
+              "type": "string",
+              "description": "data-testid attribute value."
+            },
+            "exact": {
+              "type": "boolean",
+              "description": "Require an exact (case-sensitive, whole-string) match for text/name/label."
+            },
+            "nth": {
+              "type": "number",
+              "description": "0-based index when several elements match (default: first visible match)."
+            },
+            "frame": {
+              "type": "string",
+              "description": "Search inside this iframe (CSS selector, name or URL substring)."
+            },
+            "within": {
+              "type": "string",
+              "description": "Restrict the search to descendants of this CSS selector (e.g. a dialog or panel)."
+            },
+            "toLeftOf": {
+              "type": "string",
+              "description": "Pick the match closest to the left of the element with this visible text."
+            },
+            "toRightOf": {
+              "type": "string",
+              "description": "Pick the match closest to the right of the element with this visible text."
+            },
+            "above": {
+              "type": "string",
+              "description": "Pick the match closest above the element with this visible text."
+            },
+            "below": {
+              "type": "string",
+              "description": "Pick the match closest below the element with this visible text."
+            },
+            "near": {
+              "type": "string",
+              "description": "Pick the match nearest to the element with this visible text."
+            },
+            "timeout": {
+              "type": "number",
+              "description": "Max time in ms to wait for the element (default from webcure.browser.actionTimeout)."
+            },
+            "direction": {
+              "type": "string",
+              "enum": [
+                "up",
+                "down",
+                "left",
+                "right"
+              ],
+              "description": "Scroll direction (default down)."
+            },
+            "amount": {
+              "type": "number",
+              "description": "Pixels to scroll (default 600)."
+            },
+            "to": {
+              "type": "string",
+              "enum": [
+                "top",
+                "bottom",
+                "element"
+              ],
+              "description": "Scroll to the top/bottom, or the target element."
+            },
+            "container": {
+              "type": "string",
+              "description": "CSS selector of a scrollable container to scroll instead of the page."
+            }
+          }
+        }
+      },
+      {
+        "name": "explorer_mouse",
+        "tags": [
+          "language-model-tools",
+          "webcure",
+          "browser"
+        ],
+        "toolReferenceName": "explorer_mouse",
+        "displayName": "Mouse (coordinates)",
+        "icon": "$(move)",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Low-level mouse actions at x/y coordinates.",
+        "modelDescription": "Coordinate-based mouse control for canvases, charts or elements without accessible targets. Prefer explorer_click with a ref when possible.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "move",
+                "click",
+                "dblclick",
+                "down",
+                "up",
+                "wheel"
+              ],
+              "description": "Mouse action."
+            },
+            "x": {
+              "type": "number",
+              "description": "X coordinate in CSS pixels."
+            },
+            "y": {
+              "type": "number",
+              "description": "Y coordinate in CSS pixels."
+            },
+            "button": {
+              "type": "string",
+              "enum": [
+                "left",
+                "right",
+                "middle"
+              ],
+              "description": "Mouse button."
+            },
+            "deltaX": {
+              "type": "number",
+              "description": "Horizontal wheel delta."
+            },
+            "deltaY": {
+              "type": "number",
+              "description": "Vertical wheel delta."
+            }
+          },
+          "required": [
+            "action"
           ]
         }
       },
@@ -838,168 +1642,776 @@
         "name": "explorer_snapshot",
         "tags": [
           "language-model-tools",
-          "webcure"
+          "webcure",
+          "browser"
         ],
         "toolReferenceName": "explorer_snapshot",
         "displayName": "Accessibility Snapshot",
         "icon": "$(search)",
         "canBeReferencedInPrompt": true,
-        "userDescription": "Capture the accessibility tree with element references.",
-        "modelDescription": "Capture accessibility snapshot of the current page with element references (refs). Use this first to get refs before interacting with elements.",
-        "inputSchema": {
-          "type": "object",
-          "properties": {}
-        }
-      },
-      {
-        "name": "explorer_tabs",
-        "tags": [
-          "language-model-tools",
-          "webcure"
-        ],
-        "toolReferenceName": "explorer_tabs",
-        "displayName": "Manage Tabs",
-        "icon": "$(multiple-windows)",
-        "canBeReferencedInPrompt": true,
-        "userDescription": "List, create, close, or select a tab.",
-        "modelDescription": "Manage tabs: list, new, close, select. Index is 1-based.",
+        "userDescription": "Get an accessibility snapshot of the page with element refs.",
+        "modelDescription": "Capture the accessibility tree as YAML with [ref=eN] markers for every element. Use the refs with click/type/select/assert. Use interactiveOnly=true for a compact list of controls, within=<text> to keep only the subtree of a node containing that text (e.g. a dialog title), maxDepth/maxChars to limit size. Refs stay valid until the page changes; take a new snapshot after navigation.",
         "inputSchema": {
           "type": "object",
           "properties": {
-            "action": {
-              "type": "string",
-              "enum": [
-                "list",
-                "new",
-                "close",
-                "select"
-              ]
+            "interactiveOnly": {
+              "type": "boolean",
+              "description": "Only include interactive elements (buttons, links, inputs, …) and headings."
             },
-            "index": {
-              "type": "number"
+            "within": {
+              "type": "string",
+              "description": "Only include the subtree(s) of nodes whose line contains this text (case-insensitive)."
+            },
+            "maxDepth": {
+              "type": "number",
+              "description": "Maximum tree depth."
+            },
+            "maxChars": {
+              "type": "number",
+              "description": "Truncate output to this many characters (default webcure.maxOutputChars)."
             }
-          },
-          "required": [
-            "action"
-          ]
-        }
-      },
-      {
-        "name": "explorer_install",
-        "tags": [
-          "language-model-tools",
-          "webcure"
-        ],
-        "toolReferenceName": "explorer_install",
-        "displayName": "Install Browser",
-        "icon": "$(cloud-download)",
-        "canBeReferencedInPrompt": true,
-        "userDescription": "No-op: this extension uses system Chrome or Edge.",
-        "modelDescription": "No installation performed. Use system Chrome (default) or set WEBEXPLORER_BROWSER=msedge.",
-        "inputSchema": {
-          "type": "object",
-          "properties": {}
+          }
         }
       },
       {
         "name": "explorer_find",
         "tags": [
           "language-model-tools",
-          "webcure"
+          "webcure",
+          "browser"
         ],
         "toolReferenceName": "explorer_find",
-        "displayName": "Find Element (Helium-style)",
+        "displayName": "Find Elements",
         "icon": "$(search-fuzzy)",
         "canBeReferencedInPrompt": true,
-        "userDescription": "Find elements by visible text, relative position, or selector.",
-        "modelDescription": "Find elements by visible text, relative position, or selector. Returns a ref for use with explorer_interact.",
+        "userDescription": "Find elements and get refs for them.",
+        "modelDescription": "Find elements matching a target and return refs (w1, w2 …) with tag, text, visibility and position. Target the element with ref (from explorer_snapshot/explorer_find), or role+name, label, text, placeholder, testId or selector. Positional modifiers (toLeftOf, toRightOf, above, below, near), within and frame narrow ambiguous matches. Use it to disambiguate before acting.",
         "inputSchema": {
           "type": "object",
           "properties": {
-            "text": {
-              "type": "string"
+            "element": {
+              "type": "string",
+              "description": "Short human-readable description of the element (for logs and confirmations)."
+            },
+            "ref": {
+              "type": "string",
+              "description": "Element ref from explorer_snapshot (e.g. \"e12\", \"f1e3\") or explorer_find (e.g. \"w1\"). Most reliable option."
             },
             "selector": {
-              "type": "string"
+              "type": "string",
+              "description": "CSS selector or XPath (prefix \"xpath=\" or start with \"//\")."
             },
-            "near": {
-              "type": "string"
+            "text": {
+              "type": "string",
+              "description": "Visible text of the element (substring match unless exact=true)."
+            },
+            "role": {
+              "type": "string",
+              "description": "ARIA role, e.g. button, link, textbox, checkbox, combobox, tab, menuitem, row, cell."
+            },
+            "name": {
+              "type": "string",
+              "description": "Accessible name used together with role, e.g. role=button name=\"Save\"."
+            },
+            "label": {
+              "type": "string",
+              "description": "Text of the <label> or aria-label of a form field."
+            },
+            "placeholder": {
+              "type": "string",
+              "description": "Placeholder text of an input."
+            },
+            "testId": {
+              "type": "string",
+              "description": "data-testid attribute value."
+            },
+            "exact": {
+              "type": "boolean",
+              "description": "Require an exact (case-sensitive, whole-string) match for text/name/label."
+            },
+            "nth": {
+              "type": "number",
+              "description": "0-based index when several elements match (default: first visible match)."
+            },
+            "frame": {
+              "type": "string",
+              "description": "Search inside this iframe (CSS selector, name or URL substring)."
+            },
+            "within": {
+              "type": "string",
+              "description": "Restrict the search to descendants of this CSS selector (e.g. a dialog or panel)."
             },
             "toLeftOf": {
-              "type": "string"
+              "type": "string",
+              "description": "Pick the match closest to the left of the element with this visible text."
             },
             "toRightOf": {
-              "type": "string"
+              "type": "string",
+              "description": "Pick the match closest to the right of the element with this visible text."
             },
             "above": {
-              "type": "string"
+              "type": "string",
+              "description": "Pick the match closest above the element with this visible text."
             },
             "below": {
-              "type": "string"
+              "type": "string",
+              "description": "Pick the match closest below the element with this visible text."
+            },
+            "near": {
+              "type": "string",
+              "description": "Pick the match nearest to the element with this visible text."
+            },
+            "timeout": {
+              "type": "number",
+              "description": "Max time in ms to wait for the element (default from webcure.browser.actionTimeout)."
             },
             "index": {
-              "type": "number"
+              "type": "number",
+              "description": "Return only the match at this 0-based index."
+            },
+            "limit": {
+              "type": "number",
+              "description": "Maximum matches to return (default 10)."
             }
           }
         }
       },
       {
-        "name": "explorer_interact",
+        "name": "explorer_extract",
         "tags": [
           "language-model-tools",
-          "webcure"
+          "webcure",
+          "browser"
         ],
-        "toolReferenceName": "explorer_interact",
-        "displayName": "Interact with Element (Helium-style)",
-        "icon": "$(play)",
+        "toolReferenceName": "explorer_extract",
+        "displayName": "Extract Content",
+        "icon": "$(file-text)",
         "canBeReferencedInPrompt": true,
-        "userDescription": "Click, type, hover, or perform actions on elements found by text, position, or selector.",
-        "modelDescription": "Interact with elements found by ref, text, or selector. Actions: click, type, hover, clear, select, focus, check, uncheck, press.",
+        "userDescription": "Extract visible text from the page or an element.",
+        "modelDescription": "Extract the visible text of the page or a target element (innerText), truncated to maxLength. For tables prefer explorer_extract_table; for one value prefer explorer_get.",
         "inputSchema": {
           "type": "object",
           "properties": {
-            "ref": {
-              "type": "string"
+            "element": {
+              "type": "string",
+              "description": "Short human-readable description of the element (for logs and confirmations)."
             },
-            "text": {
-              "type": "string"
+            "ref": {
+              "type": "string",
+              "description": "Element ref from explorer_snapshot (e.g. \"e12\", \"f1e3\") or explorer_find (e.g. \"w1\"). Most reliable option."
             },
             "selector": {
-              "type": "string"
-            },
-            "action": {
               "type": "string",
-              "enum": [
-                "click",
-                "type",
-                "hover",
-                "clear",
-                "select",
-                "focus",
-                "check",
-                "uncheck",
-                "press"
-              ]
+              "description": "CSS selector or XPath (prefix \"xpath=\" or start with \"//\")."
             },
-            "value": {
-              "type": "string"
+            "text": {
+              "type": "string",
+              "description": "Visible text of the element (substring match unless exact=true)."
+            },
+            "role": {
+              "type": "string",
+              "description": "ARIA role, e.g. button, link, textbox, checkbox, combobox, tab, menuitem, row, cell."
+            },
+            "name": {
+              "type": "string",
+              "description": "Accessible name used together with role, e.g. role=button name=\"Save\"."
+            },
+            "label": {
+              "type": "string",
+              "description": "Text of the <label> or aria-label of a form field."
+            },
+            "placeholder": {
+              "type": "string",
+              "description": "Placeholder text of an input."
+            },
+            "testId": {
+              "type": "string",
+              "description": "data-testid attribute value."
+            },
+            "exact": {
+              "type": "boolean",
+              "description": "Require an exact (case-sensitive, whole-string) match for text/name/label."
+            },
+            "nth": {
+              "type": "number",
+              "description": "0-based index when several elements match (default: first visible match)."
+            },
+            "frame": {
+              "type": "string",
+              "description": "Search inside this iframe (CSS selector, name or URL substring)."
+            },
+            "within": {
+              "type": "string",
+              "description": "Restrict the search to descendants of this CSS selector (e.g. a dialog or panel)."
             },
             "toLeftOf": {
-              "type": "string"
+              "type": "string",
+              "description": "Pick the match closest to the left of the element with this visible text."
             },
             "toRightOf": {
-              "type": "string"
+              "type": "string",
+              "description": "Pick the match closest to the right of the element with this visible text."
             },
             "above": {
-              "type": "string"
+              "type": "string",
+              "description": "Pick the match closest above the element with this visible text."
             },
             "below": {
-              "type": "string"
+              "type": "string",
+              "description": "Pick the match closest below the element with this visible text."
+            },
+            "near": {
+              "type": "string",
+              "description": "Pick the match nearest to the element with this visible text."
+            },
+            "timeout": {
+              "type": "number",
+              "description": "Max time in ms to wait for the element (default from webcure.browser.actionTimeout)."
+            },
+            "maxLength": {
+              "type": "number",
+              "description": "Maximum characters (default 8000)."
+            },
+            "trimWhitespace": {
+              "type": "boolean",
+              "description": "Collapse blank lines and spaces (default true)."
             }
-          },
-          "required": [
-            "action"
-          ]
+          }
+        }
+      },
+      {
+        "name": "explorer_get",
+        "tags": [
+          "language-model-tools",
+          "webcure",
+          "browser"
+        ],
+        "toolReferenceName": "explorer_get",
+        "displayName": "Get Property",
+        "icon": "$(symbol-property)",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Read text, value, attribute, state or count of an element.",
+        "modelDescription": "Read one thing without a full snapshot: property=text|innerText|value|attribute (with attribute)|property (DOM property, with attribute=name)|checked|visible|enabled|count|boundingBox|html|outerHtml, or page-level title|url. Target the element with ref (from explorer_snapshot/explorer_find), or role+name, label, text, placeholder, testId or selector. Positional modifiers (toLeftOf, toRightOf, above, below, near), within and frame narrow ambiguous matches.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "element": {
+              "type": "string",
+              "description": "Short human-readable description of the element (for logs and confirmations)."
+            },
+            "ref": {
+              "type": "string",
+              "description": "Element ref from explorer_snapshot (e.g. \"e12\", \"f1e3\") or explorer_find (e.g. \"w1\"). Most reliable option."
+            },
+            "selector": {
+              "type": "string",
+              "description": "CSS selector or XPath (prefix \"xpath=\" or start with \"//\")."
+            },
+            "text": {
+              "type": "string",
+              "description": "Visible text of the element (substring match unless exact=true)."
+            },
+            "role": {
+              "type": "string",
+              "description": "ARIA role, e.g. button, link, textbox, checkbox, combobox, tab, menuitem, row, cell."
+            },
+            "name": {
+              "type": "string",
+              "description": "Accessible name used together with role, e.g. role=button name=\"Save\"."
+            },
+            "label": {
+              "type": "string",
+              "description": "Text of the <label> or aria-label of a form field."
+            },
+            "placeholder": {
+              "type": "string",
+              "description": "Placeholder text of an input."
+            },
+            "testId": {
+              "type": "string",
+              "description": "data-testid attribute value."
+            },
+            "exact": {
+              "type": "boolean",
+              "description": "Require an exact (case-sensitive, whole-string) match for text/name/label."
+            },
+            "nth": {
+              "type": "number",
+              "description": "0-based index when several elements match (default: first visible match)."
+            },
+            "frame": {
+              "type": "string",
+              "description": "Search inside this iframe (CSS selector, name or URL substring)."
+            },
+            "within": {
+              "type": "string",
+              "description": "Restrict the search to descendants of this CSS selector (e.g. a dialog or panel)."
+            },
+            "toLeftOf": {
+              "type": "string",
+              "description": "Pick the match closest to the left of the element with this visible text."
+            },
+            "toRightOf": {
+              "type": "string",
+              "description": "Pick the match closest to the right of the element with this visible text."
+            },
+            "above": {
+              "type": "string",
+              "description": "Pick the match closest above the element with this visible text."
+            },
+            "below": {
+              "type": "string",
+              "description": "Pick the match closest below the element with this visible text."
+            },
+            "near": {
+              "type": "string",
+              "description": "Pick the match nearest to the element with this visible text."
+            },
+            "timeout": {
+              "type": "number",
+              "description": "Max time in ms to wait for the element (default from webcure.browser.actionTimeout)."
+            },
+            "property": {
+              "type": "string",
+              "enum": [
+                "text",
+                "innerText",
+                "value",
+                "attribute",
+                "property",
+                "checked",
+                "visible",
+                "enabled",
+                "count",
+                "boundingBox",
+                "html",
+                "outerHtml",
+                "title",
+                "url"
+              ],
+              "description": "What to read (default text)."
+            },
+            "attribute": {
+              "type": "string",
+              "description": "Attribute or DOM property name for property=attribute|property."
+            }
+          }
+        }
+      },
+      {
+        "name": "explorer_extract_table",
+        "tags": [
+          "language-model-tools",
+          "webcure",
+          "browser"
+        ],
+        "toolReferenceName": "explorer_extract_table",
+        "displayName": "Extract Table",
+        "icon": "$(table)",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Extract an HTML table or ARIA/MUI grid as JSON, CSV or Markdown.",
+        "modelDescription": "Extract a data table (<table>, role=grid/table, MUI/ag-Grid style div grids) into headers + rows. Defaults to the first visible grid (Saviynt profile aware). Use columns to pick columns, maxRows to cap rows, outputPath to save CSV/JSON to a file.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "element": {
+              "type": "string",
+              "description": "Short human-readable description of the element (for logs and confirmations)."
+            },
+            "ref": {
+              "type": "string",
+              "description": "Element ref from explorer_snapshot (e.g. \"e12\", \"f1e3\") or explorer_find (e.g. \"w1\"). Most reliable option."
+            },
+            "selector": {
+              "type": "string",
+              "description": "CSS selector or XPath (prefix \"xpath=\" or start with \"//\")."
+            },
+            "text": {
+              "type": "string",
+              "description": "Visible text of the element (substring match unless exact=true)."
+            },
+            "role": {
+              "type": "string",
+              "description": "ARIA role, e.g. button, link, textbox, checkbox, combobox, tab, menuitem, row, cell."
+            },
+            "name": {
+              "type": "string",
+              "description": "Accessible name used together with role, e.g. role=button name=\"Save\"."
+            },
+            "label": {
+              "type": "string",
+              "description": "Text of the <label> or aria-label of a form field."
+            },
+            "placeholder": {
+              "type": "string",
+              "description": "Placeholder text of an input."
+            },
+            "testId": {
+              "type": "string",
+              "description": "data-testid attribute value."
+            },
+            "exact": {
+              "type": "boolean",
+              "description": "Require an exact (case-sensitive, whole-string) match for text/name/label."
+            },
+            "nth": {
+              "type": "number",
+              "description": "0-based index when several elements match (default: first visible match)."
+            },
+            "frame": {
+              "type": "string",
+              "description": "Search inside this iframe (CSS selector, name or URL substring)."
+            },
+            "within": {
+              "type": "string",
+              "description": "Restrict the search to descendants of this CSS selector (e.g. a dialog or panel)."
+            },
+            "toLeftOf": {
+              "type": "string",
+              "description": "Pick the match closest to the left of the element with this visible text."
+            },
+            "toRightOf": {
+              "type": "string",
+              "description": "Pick the match closest to the right of the element with this visible text."
+            },
+            "above": {
+              "type": "string",
+              "description": "Pick the match closest above the element with this visible text."
+            },
+            "below": {
+              "type": "string",
+              "description": "Pick the match closest below the element with this visible text."
+            },
+            "near": {
+              "type": "string",
+              "description": "Pick the match nearest to the element with this visible text."
+            },
+            "timeout": {
+              "type": "number",
+              "description": "Max time in ms to wait for the element (default from webcure.browser.actionTimeout)."
+            },
+            "format": {
+              "type": "string",
+              "enum": [
+                "markdown",
+                "csv",
+                "json"
+              ],
+              "description": "Output format (default markdown)."
+            },
+            "columns": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Header names to keep (case-insensitive)."
+            },
+            "maxRows": {
+              "type": "number",
+              "description": "Maximum rows (default 200)."
+            },
+            "outputPath": {
+              "type": "string",
+              "description": "Save the table to this file (.csv/.json/.md)."
+            }
+          }
+        }
+      },
+      {
+        "name": "explorer_take_screenshot",
+        "tags": [
+          "language-model-tools",
+          "webcure",
+          "browser"
+        ],
+        "toolReferenceName": "explorer_take_screenshot",
+        "displayName": "Take Screenshot",
+        "icon": "$(device-camera)",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Screenshot the viewport, full page or an element.",
+        "modelDescription": "Take a screenshot of the viewport, the full page (fullPage=true) or a target element. Saved under .webcure/artifacts (or outputPath) and attached as an image (up to 4 MB) unless includeImage=false.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "element": {
+              "type": "string",
+              "description": "Short human-readable description of the element (for logs and confirmations)."
+            },
+            "ref": {
+              "type": "string",
+              "description": "Element ref from explorer_snapshot (e.g. \"e12\", \"f1e3\") or explorer_find (e.g. \"w1\"). Most reliable option."
+            },
+            "selector": {
+              "type": "string",
+              "description": "CSS selector or XPath (prefix \"xpath=\" or start with \"//\")."
+            },
+            "text": {
+              "type": "string",
+              "description": "Visible text of the element (substring match unless exact=true)."
+            },
+            "role": {
+              "type": "string",
+              "description": "ARIA role, e.g. button, link, textbox, checkbox, combobox, tab, menuitem, row, cell."
+            },
+            "name": {
+              "type": "string",
+              "description": "Accessible name used together with role, e.g. role=button name=\"Save\"."
+            },
+            "label": {
+              "type": "string",
+              "description": "Text of the <label> or aria-label of a form field."
+            },
+            "placeholder": {
+              "type": "string",
+              "description": "Placeholder text of an input."
+            },
+            "testId": {
+              "type": "string",
+              "description": "data-testid attribute value."
+            },
+            "exact": {
+              "type": "boolean",
+              "description": "Require an exact (case-sensitive, whole-string) match for text/name/label."
+            },
+            "nth": {
+              "type": "number",
+              "description": "0-based index when several elements match (default: first visible match)."
+            },
+            "frame": {
+              "type": "string",
+              "description": "Search inside this iframe (CSS selector, name or URL substring)."
+            },
+            "within": {
+              "type": "string",
+              "description": "Restrict the search to descendants of this CSS selector (e.g. a dialog or panel)."
+            },
+            "toLeftOf": {
+              "type": "string",
+              "description": "Pick the match closest to the left of the element with this visible text."
+            },
+            "toRightOf": {
+              "type": "string",
+              "description": "Pick the match closest to the right of the element with this visible text."
+            },
+            "above": {
+              "type": "string",
+              "description": "Pick the match closest above the element with this visible text."
+            },
+            "below": {
+              "type": "string",
+              "description": "Pick the match closest below the element with this visible text."
+            },
+            "near": {
+              "type": "string",
+              "description": "Pick the match nearest to the element with this visible text."
+            },
+            "timeout": {
+              "type": "number",
+              "description": "Max time in ms to wait for the element (default from webcure.browser.actionTimeout)."
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "png",
+                "jpeg"
+              ],
+              "description": "Image format (default png)."
+            },
+            "fullPage": {
+              "type": "boolean",
+              "description": "Capture the whole scrollable page."
+            },
+            "outputPath": {
+              "type": "string",
+              "description": "File path to save to."
+            },
+            "includeImage": {
+              "type": "boolean",
+              "description": "Attach the image to the result (default true)."
+            },
+            "quality": {
+              "type": "number",
+              "description": "JPEG quality 0-100."
+            }
+          }
+        }
+      },
+      {
+        "name": "explorer_page_info",
+        "tags": [
+          "language-model-tools",
+          "webcure",
+          "browser"
+        ],
+        "toolReferenceName": "explorer_page_info",
+        "displayName": "Page Info",
+        "icon": "$(info)",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "URL, title, tabs, dialogs and recent errors, without launching a browser.",
+        "modelDescription": "Cheap status check: whether the browser is open, current URL/title, viewport, tab list, frame count, last dialog, console error count, downloads, and recording/trace state. Never launches a browser.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      {
+        "name": "explorer_frames",
+        "tags": [
+          "language-model-tools",
+          "webcure",
+          "browser"
+        ],
+        "toolReferenceName": "explorer_frames",
+        "displayName": "List Frames",
+        "icon": "$(window)",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "List iframes on the page.",
+        "modelDescription": "List frames (name, URL, parent) so you can pass frame=<name|url> to other tools for content inside iframes.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      {
+        "name": "explorer_highlight",
+        "tags": [
+          "language-model-tools",
+          "webcure",
+          "browser"
+        ],
+        "toolReferenceName": "explorer_highlight",
+        "displayName": "Highlight Element",
+        "icon": "$(lightbulb)",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Visually highlight an element in the browser.",
+        "modelDescription": "Draw a temporary outline around the target (all=true for every match) so the user can see what will be acted on. Target the element with ref (from explorer_snapshot/explorer_find), or role+name, label, text, placeholder, testId or selector. Positional modifiers (toLeftOf, toRightOf, above, below, near), within and frame narrow ambiguous matches.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "element": {
+              "type": "string",
+              "description": "Short human-readable description of the element (for logs and confirmations)."
+            },
+            "ref": {
+              "type": "string",
+              "description": "Element ref from explorer_snapshot (e.g. \"e12\", \"f1e3\") or explorer_find (e.g. \"w1\"). Most reliable option."
+            },
+            "selector": {
+              "type": "string",
+              "description": "CSS selector or XPath (prefix \"xpath=\" or start with \"//\")."
+            },
+            "text": {
+              "type": "string",
+              "description": "Visible text of the element (substring match unless exact=true)."
+            },
+            "role": {
+              "type": "string",
+              "description": "ARIA role, e.g. button, link, textbox, checkbox, combobox, tab, menuitem, row, cell."
+            },
+            "name": {
+              "type": "string",
+              "description": "Accessible name used together with role, e.g. role=button name=\"Save\"."
+            },
+            "label": {
+              "type": "string",
+              "description": "Text of the <label> or aria-label of a form field."
+            },
+            "placeholder": {
+              "type": "string",
+              "description": "Placeholder text of an input."
+            },
+            "testId": {
+              "type": "string",
+              "description": "data-testid attribute value."
+            },
+            "exact": {
+              "type": "boolean",
+              "description": "Require an exact (case-sensitive, whole-string) match for text/name/label."
+            },
+            "nth": {
+              "type": "number",
+              "description": "0-based index when several elements match (default: first visible match)."
+            },
+            "frame": {
+              "type": "string",
+              "description": "Search inside this iframe (CSS selector, name or URL substring)."
+            },
+            "within": {
+              "type": "string",
+              "description": "Restrict the search to descendants of this CSS selector (e.g. a dialog or panel)."
+            },
+            "toLeftOf": {
+              "type": "string",
+              "description": "Pick the match closest to the left of the element with this visible text."
+            },
+            "toRightOf": {
+              "type": "string",
+              "description": "Pick the match closest to the right of the element with this visible text."
+            },
+            "above": {
+              "type": "string",
+              "description": "Pick the match closest above the element with this visible text."
+            },
+            "below": {
+              "type": "string",
+              "description": "Pick the match closest below the element with this visible text."
+            },
+            "near": {
+              "type": "string",
+              "description": "Pick the match nearest to the element with this visible text."
+            },
+            "timeout": {
+              "type": "number",
+              "description": "Max time in ms to wait for the element (default from webcure.browser.actionTimeout)."
+            },
+            "durationMs": {
+              "type": "number",
+              "description": "How long to show the highlight (default 2000)."
+            },
+            "color": {
+              "type": "string",
+              "description": "CSS color (default #ff3366)."
+            },
+            "all": {
+              "type": "boolean",
+              "description": "Highlight every match, not just the first."
+            }
+          }
+        }
+      },
+      {
+        "name": "explorer_pdf",
+        "tags": [
+          "language-model-tools",
+          "webcure",
+          "browser"
+        ],
+        "toolReferenceName": "explorer_pdf",
+        "displayName": "Save as PDF",
+        "icon": "$(file-pdf)",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Save the page as PDF (headless only).",
+        "modelDescription": "Print the current page to PDF. Only works when the browser runs headless (webcure.browser.headless or WEBCURE_HEADLESS=1).",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "outputPath": {
+              "type": "string",
+              "description": "File path for the PDF."
+            },
+            "format": {
+              "type": "string",
+              "description": "Paper format, e.g. A4 or Letter (default A4)."
+            },
+            "landscape": {
+              "type": "boolean",
+              "description": "Landscape orientation."
+            },
+            "printBackground": {
+              "type": "boolean",
+              "description": "Include background graphics (default true)."
+            }
+          }
         }
       },
       {
@@ -1007,37 +2419,44 @@
         "tags": [
           "language-model-tools",
           "webcure",
-          "scraping"
+          "browser"
         ],
         "toolReferenceName": "explorer_scrape_menu",
         "displayName": "Scrape Menu Structure",
         "icon": "$(list-tree)",
         "canBeReferencedInPrompt": true,
-        "userDescription": "Extract hierarchical navigation menu structure from the page into JSON.",
-        "modelDescription": "Extract hierarchical menu/navigation structure. Returns JSON with menu items, URLs, and hierarchy.",
+        "userDescription": "Extract the navigation menu tree.",
+        "modelDescription": "Expand and extract the application navigation menu as a tree (with URLs). Tuned for Saviynt but works with custom selectors. To navigate a known path use explorer_open_menu instead.",
         "inputSchema": {
           "type": "object",
           "properties": {
             "menuSelector": {
-              "type": "string"
+              "type": "string",
+              "description": "CSS selector for menu items."
             },
             "containerSelector": {
-              "type": "string"
+              "type": "string",
+              "description": "CSS selector for the menu container."
             },
             "expanderSelector": {
-              "type": "string"
+              "type": "string",
+              "description": "CSS selector for expand/collapse toggles."
             },
             "expandTimeout": {
-              "type": "number"
+              "type": "number",
+              "description": "Timeout in ms for each expansion (default 2000)."
             },
             "maxDepth": {
-              "type": "number"
+              "type": "number",
+              "description": "Maximum depth (default 5)."
             },
             "includeUrls": {
-              "type": "boolean"
+              "type": "boolean",
+              "description": "Include hrefs (default true)."
             },
             "outputPath": {
-              "type": "string"
+              "type": "string",
+              "description": "Save the JSON result to this file."
             }
           }
         }
@@ -1047,39 +2466,1136 @@
         "tags": [
           "language-model-tools",
           "webcure",
-          "scraping"
+          "browser"
         ],
         "toolReferenceName": "explorer_scrape_page",
         "displayName": "Scrape Page Content",
         "icon": "$(file-code)",
         "canBeReferencedInPrompt": true,
-        "userDescription": "Extract structured page content (forms, tables, filters) into JSON schema.",
-        "modelDescription": "Extract structured page content including form fields, data tables, and filter panels. Returns JSON.",
+        "userDescription": "Extract forms, tables and filters from the page.",
+        "modelDescription": "Summarize the page structure: form fields (labels, types, values, options), data tables (headers + sample rows) and filter panels. Good first look at an unfamiliar admin page.",
         "inputSchema": {
           "type": "object",
           "properties": {
             "includeFormFields": {
-              "type": "boolean"
+              "type": "boolean",
+              "description": "Include form fields (default true)."
             },
             "includeTables": {
-              "type": "boolean"
+              "type": "boolean",
+              "description": "Include tables (default true)."
             },
             "includeFilters": {
-              "type": "boolean"
+              "type": "boolean",
+              "description": "Include filter panels (default true)."
             },
             "maxTableRows": {
-              "type": "number"
+              "type": "number",
+              "description": "Sample rows per table (default 10)."
             },
             "formSelector": {
-              "type": "string"
+              "type": "string",
+              "description": "Custom form selector."
             },
             "tableSelector": {
-              "type": "string"
+              "type": "string",
+              "description": "Custom table selector."
             },
             "outputPath": {
-              "type": "string"
+              "type": "string",
+              "description": "Save the JSON result to this file."
             }
           }
+        }
+      },
+      {
+        "name": "explorer_wait_for",
+        "tags": [
+          "language-model-tools",
+          "webcure",
+          "browser"
+        ],
+        "toolReferenceName": "explorer_wait_for",
+        "displayName": "Wait For",
+        "icon": "$(clock)",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Wait for text, text to disappear, a URL, a load state or a fixed time.",
+        "modelDescription": "Wait until text appears, textGone disappears, the URL matches url (substring or * glob), the page reaches loadState, or time seconds pass (max 300). For SPA busy indicators use explorer_wait_idle.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string",
+              "description": "Wait for this text to be visible."
+            },
+            "textGone": {
+              "type": "string",
+              "description": "Wait for this text to disappear."
+            },
+            "url": {
+              "type": "string",
+              "description": "Wait for the URL to contain this text or match this * glob."
+            },
+            "loadState": {
+              "type": "string",
+              "enum": [
+                "load",
+                "domcontentloaded",
+                "networkidle"
+              ],
+              "description": "Wait for this load state."
+            },
+            "time": {
+              "type": "number",
+              "description": "Seconds to wait."
+            },
+            "timeout": {
+              "type": "number",
+              "description": "Max wait in ms (default 30000)."
+            }
+          }
+        }
+      },
+      {
+        "name": "explorer_wait_for_element",
+        "tags": [
+          "language-model-tools",
+          "webcure",
+          "browser"
+        ],
+        "toolReferenceName": "explorer_wait_for_element",
+        "displayName": "Wait For Element",
+        "icon": "$(watch)",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Wait for an element to appear or disappear.",
+        "modelDescription": "Wait for a target element to become visible, hidden, attached or detached. Target the element with ref (from explorer_snapshot/explorer_find), or role+name, label, text, placeholder, testId or selector. Positional modifiers (toLeftOf, toRightOf, above, below, near), within and frame narrow ambiguous matches.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "element": {
+              "type": "string",
+              "description": "Short human-readable description of the element (for logs and confirmations)."
+            },
+            "ref": {
+              "type": "string",
+              "description": "Element ref from explorer_snapshot (e.g. \"e12\", \"f1e3\") or explorer_find (e.g. \"w1\"). Most reliable option."
+            },
+            "selector": {
+              "type": "string",
+              "description": "CSS selector or XPath (prefix \"xpath=\" or start with \"//\")."
+            },
+            "text": {
+              "type": "string",
+              "description": "Visible text of the element (substring match unless exact=true)."
+            },
+            "role": {
+              "type": "string",
+              "description": "ARIA role, e.g. button, link, textbox, checkbox, combobox, tab, menuitem, row, cell."
+            },
+            "name": {
+              "type": "string",
+              "description": "Accessible name used together with role, e.g. role=button name=\"Save\"."
+            },
+            "label": {
+              "type": "string",
+              "description": "Text of the <label> or aria-label of a form field."
+            },
+            "placeholder": {
+              "type": "string",
+              "description": "Placeholder text of an input."
+            },
+            "testId": {
+              "type": "string",
+              "description": "data-testid attribute value."
+            },
+            "exact": {
+              "type": "boolean",
+              "description": "Require an exact (case-sensitive, whole-string) match for text/name/label."
+            },
+            "nth": {
+              "type": "number",
+              "description": "0-based index when several elements match (default: first visible match)."
+            },
+            "frame": {
+              "type": "string",
+              "description": "Search inside this iframe (CSS selector, name or URL substring)."
+            },
+            "within": {
+              "type": "string",
+              "description": "Restrict the search to descendants of this CSS selector (e.g. a dialog or panel)."
+            },
+            "toLeftOf": {
+              "type": "string",
+              "description": "Pick the match closest to the left of the element with this visible text."
+            },
+            "toRightOf": {
+              "type": "string",
+              "description": "Pick the match closest to the right of the element with this visible text."
+            },
+            "above": {
+              "type": "string",
+              "description": "Pick the match closest above the element with this visible text."
+            },
+            "below": {
+              "type": "string",
+              "description": "Pick the match closest below the element with this visible text."
+            },
+            "near": {
+              "type": "string",
+              "description": "Pick the match nearest to the element with this visible text."
+            },
+            "timeout": {
+              "type": "number",
+              "description": "Max time in ms to wait for the element (default from webcure.browser.actionTimeout)."
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "visible",
+                "hidden",
+                "attached",
+                "detached"
+              ],
+              "description": "State to wait for (default visible)."
+            }
+          }
+        }
+      },
+      {
+        "name": "explorer_wait_idle",
+        "tags": [
+          "language-model-tools",
+          "webcure",
+          "browser"
+        ],
+        "toolReferenceName": "explorer_wait_idle",
+        "displayName": "Wait Until Idle",
+        "icon": "$(loading)",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Wait until spinners are gone and XHR/fetch traffic has settled.",
+        "modelDescription": "Wait until the app is idle: no visible busy indicators (spinners, progress bars, loading masks from the site profile) and no pending XHR/fetch for quietMs. Use after actions that trigger background loading in Saviynt and other SPAs.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "timeout": {
+              "type": "number",
+              "description": "Max wait in ms (default 30000)."
+            },
+            "quietMs": {
+              "type": "number",
+              "description": "How long the network must be quiet (default 500)."
+            }
+          }
+        }
+      },
+      {
+        "name": "explorer_wait_for_response",
+        "tags": [
+          "language-model-tools",
+          "webcure",
+          "browser"
+        ],
+        "toolReferenceName": "explorer_wait_for_response",
+        "displayName": "Wait For Response",
+        "icon": "$(cloud)",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Wait for a network response matching a URL.",
+        "modelDescription": "Wait for an HTTP response whose URL matches url (substring, glob or /regex/), optionally filtered by method and status. lookbackMs also accepts a matching response that arrived shortly before the call. Returns the request id for explorer_network_request.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string",
+              "description": "URL pattern: substring, glob (*) or /regex/."
+            },
+            "method": {
+              "type": "string",
+              "description": "HTTP method filter, e.g. POST."
+            },
+            "status": {
+              "type": "number",
+              "description": "Expected status code."
+            },
+            "timeout": {
+              "type": "number",
+              "description": "Max wait in ms (default 30000)."
+            },
+            "lookbackMs": {
+              "type": "number",
+              "description": "Also match responses received this many ms before the call (default 0)."
+            }
+          },
+          "required": [
+            "url"
+          ]
+        }
+      },
+      {
+        "name": "explorer_assert",
+        "tags": [
+          "language-model-tools",
+          "webcure",
+          "browser"
+        ],
+        "toolReferenceName": "explorer_assert",
+        "displayName": "Assert",
+        "icon": "$(pass)",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Verify page/element state (visible, text, value, count, URL …).",
+        "modelDescription": "Verify a condition, retrying until timeout (default 5000 ms). kind: visible, hidden, text, value, checked, unchecked, enabled, disabled, count, attribute (with attribute), title, url, pageContains. expected is matched with match=contains (default), exact or regex; count compares numbers. Fails with ASSERTION_FAILED and the actual value. While recording, assertions are added to the generated script. Target the element with ref (from explorer_snapshot/explorer_find), or role+name, label, text, placeholder, testId or selector. Positional modifiers (toLeftOf, toRightOf, above, below, near), within and frame narrow ambiguous matches.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "element": {
+              "type": "string",
+              "description": "Short human-readable description of the element (for logs and confirmations)."
+            },
+            "ref": {
+              "type": "string",
+              "description": "Element ref from explorer_snapshot (e.g. \"e12\", \"f1e3\") or explorer_find (e.g. \"w1\"). Most reliable option."
+            },
+            "selector": {
+              "type": "string",
+              "description": "CSS selector or XPath (prefix \"xpath=\" or start with \"//\")."
+            },
+            "text": {
+              "type": "string",
+              "description": "Visible text of the element (substring match unless exact=true)."
+            },
+            "role": {
+              "type": "string",
+              "description": "ARIA role, e.g. button, link, textbox, checkbox, combobox, tab, menuitem, row, cell."
+            },
+            "name": {
+              "type": "string",
+              "description": "Accessible name used together with role, e.g. role=button name=\"Save\"."
+            },
+            "label": {
+              "type": "string",
+              "description": "Text of the <label> or aria-label of a form field."
+            },
+            "placeholder": {
+              "type": "string",
+              "description": "Placeholder text of an input."
+            },
+            "testId": {
+              "type": "string",
+              "description": "data-testid attribute value."
+            },
+            "exact": {
+              "type": "boolean",
+              "description": "Require an exact (case-sensitive, whole-string) match for text/name/label."
+            },
+            "nth": {
+              "type": "number",
+              "description": "0-based index when several elements match (default: first visible match)."
+            },
+            "frame": {
+              "type": "string",
+              "description": "Search inside this iframe (CSS selector, name or URL substring)."
+            },
+            "within": {
+              "type": "string",
+              "description": "Restrict the search to descendants of this CSS selector (e.g. a dialog or panel)."
+            },
+            "toLeftOf": {
+              "type": "string",
+              "description": "Pick the match closest to the left of the element with this visible text."
+            },
+            "toRightOf": {
+              "type": "string",
+              "description": "Pick the match closest to the right of the element with this visible text."
+            },
+            "above": {
+              "type": "string",
+              "description": "Pick the match closest above the element with this visible text."
+            },
+            "below": {
+              "type": "string",
+              "description": "Pick the match closest below the element with this visible text."
+            },
+            "near": {
+              "type": "string",
+              "description": "Pick the match nearest to the element with this visible text."
+            },
+            "timeout": {
+              "type": "number",
+              "description": "Max time in ms to wait for the element (default from webcure.browser.actionTimeout)."
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "visible",
+                "hidden",
+                "text",
+                "value",
+                "checked",
+                "unchecked",
+                "enabled",
+                "disabled",
+                "count",
+                "attribute",
+                "title",
+                "url",
+                "pageContains"
+              ],
+              "description": "What to assert."
+            },
+            "expected": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "description": "Expected text/value/count/title/url."
+            },
+            "attribute": {
+              "type": "string",
+              "description": "Attribute name for kind=attribute."
+            },
+            "match": {
+              "type": "string",
+              "enum": [
+                "contains",
+                "exact",
+                "regex"
+              ],
+              "description": "String comparison mode (default contains)."
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        }
+      },
+      {
+        "name": "explorer_console_messages",
+        "tags": [
+          "language-model-tools",
+          "webcure",
+          "browser"
+        ],
+        "toolReferenceName": "explorer_console_messages",
+        "displayName": "Get Console Messages",
+        "icon": "$(output)",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Read browser console messages.",
+        "modelDescription": "Return recent browser console messages and page errors (newest last). Use onlyErrors=true when debugging failures.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "onlyErrors": {
+              "type": "boolean",
+              "description": "Only errors and page exceptions."
+            },
+            "filter": {
+              "type": "string",
+              "description": "Only messages containing this text."
+            },
+            "limit": {
+              "type": "number",
+              "description": "Maximum messages (default 100)."
+            },
+            "clear": {
+              "type": "boolean",
+              "description": "Clear the buffer after reading."
+            }
+          }
+        }
+      },
+      {
+        "name": "explorer_network_requests",
+        "tags": [
+          "language-model-tools",
+          "webcure",
+          "browser"
+        ],
+        "toolReferenceName": "explorer_network_requests",
+        "displayName": "Get Network Requests",
+        "icon": "$(rss)",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "List recent network requests.",
+        "modelDescription": "List recent requests with id, method, status, type, duration and URL. Static assets are hidden unless includeStatic=true. Use explorer_network_request id=<n> for headers and body.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "filter": {
+              "type": "string",
+              "description": "Only URLs containing this text."
+            },
+            "resourceType": {
+              "type": "string",
+              "description": "Only this resource type (xhr, fetch, document, script, …)."
+            },
+            "onlyFailed": {
+              "type": "boolean",
+              "description": "Only failed requests or status >= 400."
+            },
+            "includeStatic": {
+              "type": "boolean",
+              "description": "Include images, fonts, stylesheets and scripts."
+            },
+            "limit": {
+              "type": "number",
+              "description": "Maximum entries (default 100)."
+            },
+            "clear": {
+              "type": "boolean",
+              "description": "Clear the buffer after reading."
+            }
+          }
+        }
+      },
+      {
+        "name": "explorer_network_request",
+        "tags": [
+          "language-model-tools",
+          "webcure",
+          "browser"
+        ],
+        "toolReferenceName": "explorer_network_request",
+        "displayName": "Get Network Request",
+        "icon": "$(debug-console)",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Show headers and body of one request.",
+        "modelDescription": "Show one request by id (from explorer_network_requests or explorer_wait_for_response): URL, method, status, timing, request/response headers (secrets redacted) and the response body for JSON/text responses.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "number",
+              "description": "Request id."
+            },
+            "includeBody": {
+              "type": "boolean",
+              "description": "Include the response body (default true)."
+            },
+            "maxBodyChars": {
+              "type": "number",
+              "description": "Truncate the body (default 20000)."
+            }
+          },
+          "required": [
+            "id"
+          ]
+        }
+      },
+      {
+        "name": "explorer_evaluate",
+        "tags": [
+          "language-model-tools",
+          "webcure",
+          "browser"
+        ],
+        "toolReferenceName": "explorer_evaluate",
+        "displayName": "Evaluate Script",
+        "icon": "$(code)",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Run JavaScript in the page.",
+        "modelDescription": "Evaluate a JavaScript function in the page, e.g. \"() => document.title\", or \"(el) => el.value\" with a target. Returns JSON. Disabled when webcure.allowEvaluate is false. Prefer explorer_get / explorer_extract_table when they fit.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "element": {
+              "type": "string",
+              "description": "Short human-readable description of the element (for logs and confirmations)."
+            },
+            "ref": {
+              "type": "string",
+              "description": "Element ref from explorer_snapshot (e.g. \"e12\", \"f1e3\") or explorer_find (e.g. \"w1\"). Most reliable option."
+            },
+            "selector": {
+              "type": "string",
+              "description": "CSS selector or XPath (prefix \"xpath=\" or start with \"//\")."
+            },
+            "text": {
+              "type": "string",
+              "description": "Visible text of the element (substring match unless exact=true)."
+            },
+            "role": {
+              "type": "string",
+              "description": "ARIA role, e.g. button, link, textbox, checkbox, combobox, tab, menuitem, row, cell."
+            },
+            "name": {
+              "type": "string",
+              "description": "Accessible name used together with role, e.g. role=button name=\"Save\"."
+            },
+            "label": {
+              "type": "string",
+              "description": "Text of the <label> or aria-label of a form field."
+            },
+            "placeholder": {
+              "type": "string",
+              "description": "Placeholder text of an input."
+            },
+            "testId": {
+              "type": "string",
+              "description": "data-testid attribute value."
+            },
+            "exact": {
+              "type": "boolean",
+              "description": "Require an exact (case-sensitive, whole-string) match for text/name/label."
+            },
+            "nth": {
+              "type": "number",
+              "description": "0-based index when several elements match (default: first visible match)."
+            },
+            "frame": {
+              "type": "string",
+              "description": "Search inside this iframe (CSS selector, name or URL substring)."
+            },
+            "within": {
+              "type": "string",
+              "description": "Restrict the search to descendants of this CSS selector (e.g. a dialog or panel)."
+            },
+            "toLeftOf": {
+              "type": "string",
+              "description": "Pick the match closest to the left of the element with this visible text."
+            },
+            "toRightOf": {
+              "type": "string",
+              "description": "Pick the match closest to the right of the element with this visible text."
+            },
+            "above": {
+              "type": "string",
+              "description": "Pick the match closest above the element with this visible text."
+            },
+            "below": {
+              "type": "string",
+              "description": "Pick the match closest below the element with this visible text."
+            },
+            "near": {
+              "type": "string",
+              "description": "Pick the match nearest to the element with this visible text."
+            },
+            "timeout": {
+              "type": "number",
+              "description": "Max time in ms to wait for the element (default from webcure.browser.actionTimeout)."
+            },
+            "function": {
+              "type": "string",
+              "description": "JavaScript function source, e.g. \"() => window.location.href\" or \"(el, arg) => …\"."
+            },
+            "arg": {
+              "description": "JSON-serializable argument passed to the function."
+            }
+          },
+          "required": [
+            "function"
+          ]
+        }
+      },
+      {
+        "name": "explorer_session",
+        "tags": [
+          "language-model-tools",
+          "webcure",
+          "browser"
+        ],
+        "toolReferenceName": "explorer_session",
+        "displayName": "Login Session",
+        "icon": "$(key)",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Save or restore a login session (cookies + storage).",
+        "modelDescription": "Persist and reuse logins (SSO/MFA included): action=save stores cookies and localStorage as <name>; action=load restarts the browser with that state (optionally opening url); list and delete manage saved sessions. Files live in .webcure/sessions (mode 0600, gitignored).",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "save",
+                "load",
+                "list",
+                "delete"
+              ],
+              "description": "Session operation."
+            },
+            "name": {
+              "type": "string",
+              "description": "Session name (letters, digits, . _ -). Required except for list."
+            },
+            "url": {
+              "type": "string",
+              "description": "For load: URL to open afterwards (default: the current URL)."
+            }
+          },
+          "required": [
+            "action"
+          ]
+        }
+      },
+      {
+        "name": "explorer_storage",
+        "tags": [
+          "language-model-tools",
+          "webcure",
+          "browser"
+        ],
+        "toolReferenceName": "explorer_storage",
+        "displayName": "Cookies & Storage",
+        "icon": "$(database)",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Read or change cookies, localStorage or sessionStorage.",
+        "modelDescription": "Get/set/remove/clear cookies (type=cookies, optional domain), localStorage (type=local) or sessionStorage (type=session) for the current origin.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "get",
+                "set",
+                "remove",
+                "clear"
+              ],
+              "description": "Operation."
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "cookies",
+                "local",
+                "session"
+              ],
+              "description": "Storage kind."
+            },
+            "key": {
+              "type": "string",
+              "description": "Cookie name or storage key."
+            },
+            "value": {
+              "type": "string",
+              "description": "Value for set."
+            },
+            "domain": {
+              "type": "string",
+              "description": "Cookie domain filter / domain for set."
+            }
+          },
+          "required": [
+            "action",
+            "type"
+          ]
+        }
+      },
+      {
+        "name": "explorer_emulate",
+        "tags": [
+          "language-model-tools",
+          "webcure",
+          "browser"
+        ],
+        "toolReferenceName": "explorer_emulate",
+        "displayName": "Emulate",
+        "icon": "$(settings)",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Emulate color scheme, print media, offline mode, geolocation or extra headers.",
+        "modelDescription": "Change emulation for the current context: colorScheme, media (screen/print), reducedMotion, offline, geolocation {latitude, longitude} or extraHeaders sent with every request. Pass null to reset a setting.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "colorScheme": {
+              "type": "string",
+              "enum": [
+                "light",
+                "dark",
+                "no-preference",
+                "reset"
+              ],
+              "description": "Preferred color scheme (reset = browser default)."
+            },
+            "media": {
+              "type": "string",
+              "enum": [
+                "screen",
+                "print",
+                "reset"
+              ],
+              "description": "CSS media type (reset = browser default)."
+            },
+            "reducedMotion": {
+              "type": "string",
+              "enum": [
+                "reduce",
+                "no-preference",
+                "reset"
+              ],
+              "description": "prefers-reduced-motion (reset = browser default)."
+            },
+            "offline": {
+              "type": "boolean",
+              "description": "Simulate offline network."
+            },
+            "geolocation": {
+              "type": "object",
+              "properties": {
+                "latitude": {
+                  "type": "number"
+                },
+                "longitude": {
+                  "type": "number"
+                },
+                "accuracy": {
+                  "type": "number"
+                }
+              },
+              "description": "Geolocation to report. Pass {} to clear."
+            },
+            "extraHeaders": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Extra HTTP headers."
+            }
+          }
+        }
+      },
+      {
+        "name": "explorer_downloads",
+        "tags": [
+          "language-model-tools",
+          "webcure",
+          "browser"
+        ],
+        "toolReferenceName": "explorer_downloads",
+        "displayName": "Downloads",
+        "icon": "$(desktop-download)",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "List downloaded files or wait for a download.",
+        "modelDescription": "List files downloaded in this session (saved to webcure.downloads.dir), return the last one, or wait for the next download (start waiting, then trigger the export in a later call, or use action=wait right after clicking Export).",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "list",
+                "wait",
+                "last"
+              ],
+              "description": "Operation (default list)."
+            },
+            "timeout": {
+              "type": "number",
+              "description": "For wait: max wait in ms (default 30000)."
+            }
+          }
+        }
+      },
+      {
+        "name": "explorer_open_menu",
+        "tags": [
+          "language-model-tools",
+          "webcure",
+          "browser"
+        ],
+        "toolReferenceName": "explorer_open_menu",
+        "displayName": "Open Menu Path",
+        "icon": "$(list-flat)",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Navigate a menu path like \"Admin > Identity Repository > Users\".",
+        "modelDescription": "Click through a navigation menu path (\"A > B > C\" or an array), expanding each level and waiting for the app to settle. Uses the active site profile (Saviynt menu selectors) with role-based fallbacks. Much faster than snapshot+click per level.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              ],
+              "description": "Menu path: \"Admin > Users\" or [\"Admin\", \"Users\"]."
+            },
+            "exact": {
+              "type": "boolean",
+              "description": "Require exact label matches."
+            },
+            "timeout": {
+              "type": "number",
+              "description": "Per-level timeout in ms."
+            }
+          },
+          "required": [
+            "path"
+          ]
+        }
+      },
+      {
+        "name": "explorer_search",
+        "tags": [
+          "language-model-tools",
+          "webcure",
+          "browser"
+        ],
+        "toolReferenceName": "explorer_search",
+        "displayName": "Search",
+        "icon": "$(search-view-icon)",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Type into the page search box and submit.",
+        "modelDescription": "Fill the page's search box (site-profile aware, or a given target) with query, submit with Enter (or button / none) and wait for results to load.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "element": {
+              "type": "string",
+              "description": "Short human-readable description of the element (for logs and confirmations)."
+            },
+            "ref": {
+              "type": "string",
+              "description": "Element ref from explorer_snapshot (e.g. \"e12\", \"f1e3\") or explorer_find (e.g. \"w1\"). Most reliable option."
+            },
+            "selector": {
+              "type": "string",
+              "description": "CSS selector or XPath (prefix \"xpath=\" or start with \"//\")."
+            },
+            "text": {
+              "type": "string",
+              "description": "Visible text of the element (substring match unless exact=true)."
+            },
+            "role": {
+              "type": "string",
+              "description": "ARIA role, e.g. button, link, textbox, checkbox, combobox, tab, menuitem, row, cell."
+            },
+            "name": {
+              "type": "string",
+              "description": "Accessible name used together with role, e.g. role=button name=\"Save\"."
+            },
+            "label": {
+              "type": "string",
+              "description": "Text of the <label> or aria-label of a form field."
+            },
+            "placeholder": {
+              "type": "string",
+              "description": "Placeholder text of an input."
+            },
+            "testId": {
+              "type": "string",
+              "description": "data-testid attribute value."
+            },
+            "exact": {
+              "type": "boolean",
+              "description": "Require an exact (case-sensitive, whole-string) match for text/name/label."
+            },
+            "nth": {
+              "type": "number",
+              "description": "0-based index when several elements match (default: first visible match)."
+            },
+            "frame": {
+              "type": "string",
+              "description": "Search inside this iframe (CSS selector, name or URL substring)."
+            },
+            "within": {
+              "type": "string",
+              "description": "Restrict the search to descendants of this CSS selector (e.g. a dialog or panel)."
+            },
+            "toLeftOf": {
+              "type": "string",
+              "description": "Pick the match closest to the left of the element with this visible text."
+            },
+            "toRightOf": {
+              "type": "string",
+              "description": "Pick the match closest to the right of the element with this visible text."
+            },
+            "above": {
+              "type": "string",
+              "description": "Pick the match closest above the element with this visible text."
+            },
+            "below": {
+              "type": "string",
+              "description": "Pick the match closest below the element with this visible text."
+            },
+            "near": {
+              "type": "string",
+              "description": "Pick the match nearest to the element with this visible text."
+            },
+            "timeout": {
+              "type": "number",
+              "description": "Max time in ms to wait for the element (default from webcure.browser.actionTimeout)."
+            },
+            "query": {
+              "type": "string",
+              "description": "Search text."
+            },
+            "submit": {
+              "type": "string",
+              "enum": [
+                "enter",
+                "button",
+                "none"
+              ],
+              "description": "How to submit (default enter)."
+            },
+            "waitForIdle": {
+              "type": "boolean",
+              "description": "Wait for the app to settle after submitting (default true)."
+            }
+          },
+          "required": [
+            "query"
+          ]
+        }
+      },
+      {
+        "name": "explorer_record",
+        "tags": [
+          "language-model-tools",
+          "webcure",
+          "browser"
+        ],
+        "toolReferenceName": "explorer_record",
+        "displayName": "Step Recorder",
+        "icon": "$(record)",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Start/stop recording browser steps into Markdown or a Python test.",
+        "modelDescription": "Control the step recorder: action=start (mode markdown|python|both|helium, optional url, scriptName, folderName, defaultWaitSeconds) records user and agent actions; action=stop writes the Markdown log and/or Python script and returns their paths; action=status.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "start",
+                "stop",
+                "status"
+              ],
+              "description": "Recorder operation."
+            },
+            "mode": {
+              "type": "string",
+              "enum": [
+                "markdown",
+                "python",
+                "both",
+                "helium"
+              ],
+              "description": "Output kind (default markdown)."
+            },
+            "url": {
+              "type": "string",
+              "description": "URL to open when starting."
+            },
+            "scriptName": {
+              "type": "string",
+              "description": "Python file name."
+            },
+            "folderName": {
+              "type": "string",
+              "description": "Folder name for Markdown output."
+            },
+            "defaultWaitSeconds": {
+              "type": "number",
+              "description": "Sleep inserted after each step in the generated script."
+            }
+          },
+          "required": [
+            "action"
+          ]
+        }
+      },
+      {
+        "name": "explorer_trace",
+        "tags": [
+          "language-model-tools",
+          "webcure",
+          "browser"
+        ],
+        "toolReferenceName": "explorer_trace",
+        "displayName": "Trace Tool Calls",
+        "icon": "$(debug-console)",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Record WebCure tool calls and export them as a replayable script.",
+        "modelDescription": "Trace every WebCure tool call from any entry point (Copilot, CLI, API). action=start begins a JSONL trace in .webcure/traces; stop ends it; export writes it as json, markdown (a runbook) or python (a Playwright script). Secrets are redacted.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "start",
+                "stop",
+                "status",
+                "export"
+              ],
+              "description": "Trace operation."
+            },
+            "format": {
+              "type": "string",
+              "enum": [
+                "json",
+                "markdown",
+                "python"
+              ],
+              "description": "Export format (default markdown)."
+            },
+            "outputPath": {
+              "type": "string",
+              "description": "File to export to."
+            }
+          },
+          "required": [
+            "action"
+          ]
+        }
+      },
+      {
+        "name": "explorer_batch",
+        "tags": [
+          "language-model-tools",
+          "webcure",
+          "browser"
+        ],
+        "toolReferenceName": "explorer_batch",
+        "displayName": "Batch Steps",
+        "icon": "$(run-all)",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Run several WebCure tool calls in one request.",
+        "modelDescription": "Run up to 100 tool calls sequentially in one round trip, e.g. [{\"tool\":\"click\",\"input\":{\"ref\":\"e5\"}},{\"tool\":\"wait_idle\"},{\"tool\":\"assert\",\"input\":{\"kind\":\"text\",\"text\":\"Saved\"}}]. Tool names may be explorer_*, short names or CLI names. Stops at the first error unless stopOnError=false or the step has continueOnError=true. Returns a per-step summary.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "steps": {
+              "type": "array",
+              "description": "Steps to run in order.",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "tool": {
+                    "type": "string",
+                    "description": "Tool name (e.g. explorer_click, click, wait_idle)."
+                  },
+                  "input": {
+                    "type": "object",
+                    "description": "Tool input."
+                  },
+                  "continueOnError": {
+                    "type": "boolean",
+                    "description": "Continue even if this step fails."
+                  }
+                },
+                "required": [
+                  "tool"
+                ]
+              }
+            },
+            "stopOnError": {
+              "type": "boolean",
+              "description": "Stop at the first failing step (default true)."
+            }
+          },
+          "required": [
+            "steps"
+          ]
         }
       }
     ],
@@ -1288,6 +3804,31 @@
         "command": "webcure.testMenu",
         "title": "Tools Menu",
         "category": "WebCure"
+      },
+      {
+        "command": "webcure.copyApiToken",
+        "title": "Copy API Token",
+        "category": "WebCure"
+      },
+      {
+        "command": "webcure.testOpenMenu",
+        "title": "Open Menu",
+        "category": "WebCure"
+      },
+      {
+        "command": "webcure.testExtractTable",
+        "title": "Extract Table",
+        "category": "WebCure"
+      },
+      {
+        "command": "webcure.testAssert",
+        "title": "Assert",
+        "category": "WebCure"
+      },
+      {
+        "command": "webcure.testSession",
+        "title": "Session (save/load)",
+        "category": "WebCure"
       }
     ],
     "configuration": {
@@ -1296,7 +3837,7 @@
         "webcure.api.enabled": {
           "type": "boolean",
           "default": false,
-          "description": "Enable the HTTP API server for external tool invocation."
+          "description": "Enable the local HTTP API (loopback only, token-protected; see .webcure/api-token)."
         },
         "webcure.api.port": {
           "type": "number",
@@ -1306,12 +3847,103 @@
         "webcure.api.host": {
           "type": "string",
           "default": "127.0.0.1",
-          "description": "Host address for the WebCure HTTP API server."
+          "description": "Loopback address for the HTTP API. Non-loopback hosts are refused for safety."
         },
         "webcure.bridge.enabled": {
           "type": "boolean",
           "default": true,
-          "description": "Enable the file-bridge for AI agent integration (Cursor, etc.)."
+          "description": "Enable the file bridge used by .webcure/cli.js (Copilot CLI, Claude Code, Cursor, scripts)."
+        },
+        "webcure.bridge.folder": {
+          "type": "string",
+          "default": "",
+          "description": "Directory to use as the WebCure bridge folder (holds cli.js, requests/, responses/, api-token, sessions/, traces/). Empty = <first workspace folder>/.webcure, or ~/.webcure when no folder is open. Supports ~."
+        },
+        "webcure.browser.channel": {
+          "type": "string",
+          "default": "chrome",
+          "enum": [
+            "chrome",
+            "msedge",
+            "chromium",
+            "chrome-beta",
+            "msedge-beta"
+          ],
+          "description": "Browser to launch. Overridden by the WEBCURE_BROWSER environment variable."
+        },
+        "webcure.browser.headless": {
+          "type": "boolean",
+          "default": false,
+          "description": "Run the browser headless. Overridden by WEBCURE_HEADLESS=1."
+        },
+        "webcure.browser.viewport.width": {
+          "type": "number",
+          "default": 1280,
+          "description": "Viewport width. Set width or height to 0 to use the window size."
+        },
+        "webcure.browser.viewport.height": {
+          "type": "number",
+          "default": 800,
+          "description": "Viewport height. Set width or height to 0 to use the window size."
+        },
+        "webcure.browser.userDataDir": {
+          "type": "string",
+          "default": "",
+          "description": "Persistent browser profile directory (keeps cookies/SSO between sessions). Empty = fresh profile each launch. Supports ~."
+        },
+        "webcure.browser.args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Extra command-line arguments passed to the browser."
+        },
+        "webcure.browser.followPopups": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically switch to new tabs/popups opened by the page."
+        },
+        "webcure.browser.actionTimeout": {
+          "type": "number",
+          "default": 10000,
+          "description": "Default timeout (ms) for element actions such as click and type."
+        },
+        "webcure.downloads.dir": {
+          "type": "string",
+          "default": "",
+          "description": "Where downloaded files are saved. Empty = ~/Downloads."
+        },
+        "webcure.allowEvaluate": {
+          "type": "boolean",
+          "default": true,
+          "description": "Allow explorer_evaluate to run JavaScript in the page. Disable in locked-down environments."
+        },
+        "webcure.recorder.maskSensitiveInputs": {
+          "type": "boolean",
+          "default": true,
+          "description": "Replace values typed into password/secret fields with secret placeholders (read from WEBCURE_SECRET_<n> or prompted at run time) in recordings and generated scripts."
+        },
+        "webcure.profile": {
+          "type": "string",
+          "default": "auto",
+          "enum": [
+            "auto",
+            "saviynt",
+            "generic"
+          ],
+          "enumDescriptions": [
+            "Detect from the page URL",
+            "Saviynt EIC heuristics (menus, grids, spinners)",
+            "Generic web app heuristics"
+          ],
+          "description": "Site profile used by explorer_open_menu, explorer_search, explorer_wait_idle and explorer_extract_table."
+        },
+        "webcure.maxOutputChars": {
+          "type": "number",
+          "default": 40000,
+          "minimum": 2000,
+          "description": "Maximum characters a tool returns to the model (snapshots, scrapes). Longer output is truncated with a hint."
         }
       }
     },
@@ -1319,7 +3951,125 @@
       {
         "command": "webcure.assertElement",
         "key": "ctrl+shift+a",
-        "mac": "cmd+shift+a"
+        "mac": "cmd+shift+a",
+        "when": "webcure.stepRecording"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "webcure.stopStepRecorder",
+          "when": "webcure.stepRecording"
+        },
+        {
+          "command": "webcure.insertSleepStep",
+          "when": "webcure.stepRecording"
+        },
+        {
+          "command": "webcure.assertElement",
+          "when": "webcure.stepRecording"
+        },
+        {
+          "command": "webcure.assertPageTitle",
+          "when": "webcure.stepRecording"
+        },
+        {
+          "command": "webcure.assertPageUrl",
+          "when": "webcure.stepRecording"
+        },
+        {
+          "command": "webcure.assertElementCount",
+          "when": "webcure.stepRecording"
+        },
+        {
+          "command": "webcure.assertSnapshot",
+          "when": "webcure.stepRecording"
+        },
+        {
+          "command": "webcure.startStepRecorder",
+          "when": "!webcure.stepRecording"
+        }
+      ]
+    },
+    "languageModelToolSets": [
+      {
+        "name": "webcure",
+        "description": "All WebCure browser automation tools",
+        "icon": "$(globe)",
+        "tools": [
+          "explorer_navigate",
+          "explorer_navigate_back",
+          "explorer_tabs",
+          "explorer_resize",
+          "explorer_close",
+          "explorer_install",
+          "explorer_click",
+          "explorer_hover",
+          "explorer_type",
+          "explorer_type_from_file",
+          "explorer_press_key",
+          "explorer_select_option",
+          "explorer_fill_form",
+          "explorer_drag",
+          "explorer_file_upload",
+          "explorer_handle_dialog",
+          "explorer_interact",
+          "explorer_scroll",
+          "explorer_mouse",
+          "explorer_snapshot",
+          "explorer_find",
+          "explorer_extract",
+          "explorer_get",
+          "explorer_extract_table",
+          "explorer_take_screenshot",
+          "explorer_page_info",
+          "explorer_frames",
+          "explorer_highlight",
+          "explorer_pdf",
+          "explorer_scrape_menu",
+          "explorer_scrape_page",
+          "explorer_wait_for",
+          "explorer_wait_for_element",
+          "explorer_wait_idle",
+          "explorer_wait_for_response",
+          "explorer_assert",
+          "explorer_console_messages",
+          "explorer_network_requests",
+          "explorer_network_request",
+          "explorer_evaluate",
+          "explorer_session",
+          "explorer_storage",
+          "explorer_emulate",
+          "explorer_downloads",
+          "explorer_open_menu",
+          "explorer_search",
+          "explorer_record",
+          "explorer_trace",
+          "explorer_batch"
+        ]
+      },
+      {
+        "name": "webcureRead",
+        "description": "WebCure read-only page inspection (snapshot, find, get, tables, diagnostics)",
+        "icon": "$(eye)",
+        "tools": [
+          "explorer_snapshot",
+          "explorer_find",
+          "explorer_get",
+          "explorer_extract",
+          "explorer_extract_table",
+          "explorer_page_info",
+          "explorer_frames",
+          "explorer_take_screenshot",
+          "explorer_console_messages",
+          "explorer_network_requests",
+          "explorer_network_request",
+          "explorer_scrape_menu",
+          "explorer_scrape_page",
+          "explorer_assert",
+          "explorer_wait_for",
+          "explorer_wait_idle"
+        ]
       }
     ]
   },
@@ -1328,7 +4078,11 @@
     "compile": "tsc -p ./ && cp src/bridge/cli-template.js out/src/bridge/cli-template.js",
     "watch": "tsc -watch -p ./",
     "package": "vsce package",
-    "test:unit": "tsc --outDir tests/unit/out --esModuleInterop --moduleResolution node --module commonjs --target ES2020 --strict tests/unit/tools.test.ts && node tests/unit/out/tools.test.js && rm -rf tests/unit/out && npx tsx tests/unit/step-recorder.test.ts"
+    "sync:tools": "tsx scripts/sync-package-json.ts",
+    "check:tools": "tsx scripts/sync-package-json.ts --check",
+    "sync:cli": "node scripts/sync-cli.js",
+    "test:unit": "npm run compile && node scripts/run-unit-tests.js",
+    "test": "npm run check:tools && npm run test:unit"
   },
   "devDependencies": {
     "@types/node": "^20.12.12",

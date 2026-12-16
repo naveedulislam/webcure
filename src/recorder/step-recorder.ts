@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import { BrowserManager } from '../browserManager';
 import { Page } from 'playwright-core';
 import { getEngineScript } from './element-rules-engine';
+import { maskSensitiveInputs } from '../core/settings';
 
 declare global {
     interface Window {
@@ -41,6 +42,36 @@ let currentRecordingMode: RecordingMode = 'markdown';
 let currentScriptName: string | undefined = undefined;
 let currentDefaultWaitSeconds: number = 0;
 let recordedStepsData: any[] = [];
+let isStopping = false;
+let recordedPage: import('playwright-core').Page | undefined;
+let pageCloseHandler: (() => void) | undefined;
+let fileChooserHandler: ((chooser: any) => Promise<void>) | undefined;
+let fileChooserCts: vscode.CancellationTokenSource | undefined;
+let agentUploadPaths: string[] | undefined;
+
+/** Called by explorer_file_upload so the recorder records the agent's paths instead of prompting. */
+export function markAgentUpload(paths: string[] | undefined) {
+    agentUploadPaths = paths;
+}
+
+/** Append a step produced programmatically (e.g. by explorer_assert) to the active recording. */
+export function recordAgentStep(step: any): boolean {
+    if (!isRecordingSteps) return false;
+    void handleBrowserStep(step);
+    return true;
+}
+
+export function getRecordingStatus(): { recording: boolean; mode: RecordingMode; steps: number; logDir?: string; scriptName?: string } {
+    return {
+        recording: isRecordingSteps,
+        mode: currentRecordingMode,
+        steps: recordedStepsData.length,
+        logDir: currentLogDir,
+        scriptName: currentScriptName,
+    };
+}
+
+export interface StopResult { steps: number; markdownPath?: string; scriptPath?: string; }
 
 export function setStepRecorderOutputChannel(channel: vscode.OutputChannel) {
     outputChannel = channel;
@@ -225,10 +256,10 @@ ${screenshotMarkdown}
 /**
  * Starts compiling steps automatically via the Browser page
  */
-export async function startStepRecorder(initialUrl?: string, mode: RecordingMode = 'markdown', options: RecordingOptions = {}) {
+export async function startStepRecorder(initialUrl?: string, mode: RecordingMode = 'markdown', options: RecordingOptions = {}): Promise<boolean> {
     if (isRecordingSteps) {
         vscode.window.showInformationMessage("Browser Session recording is already active.");
-        return;
+        return false;
     }
 
     try {
@@ -256,9 +287,10 @@ export async function startStepRecorder(initialUrl?: string, mode: RecordingMode
             // Build the injectable scripts as strings so we can use them
             // both for addInitScript (future navigations) AND page.evaluate
             // (the currently loaded page).
-            const engineScript = getEngineScript();
+            const engineScript = `window.__webcureMaskSensitive = ${maskSensitiveInputs() ? 'true' : 'false'};\n` + getEngineScript();
             const eventWiringScript = `
                 (() => {
+                    window.__webcureMaskSensitive = ${maskSensitiveInputs() ? 'true' : 'false'};
                     if (window.__webcureStepRecorderAttached) return;
                     window.__webcureStepRecorderAttached = true;
 
@@ -451,7 +483,8 @@ export async function startStepRecorder(initialUrl?: string, mode: RecordingMode
                             const data = buildEventData(el, 'select', { value: target.value, label });
                             if (data) queueEvent(data);
                         } else {
-                            const data = buildEventData(el, 'type', { value: target.value });
+                            const sensitive = engine.isSensitiveInput ? engine.isSensitiveInput(target) : (target.type || '').toLowerCase() === 'password';
+                            const data = buildEventData(el, 'type', sensitive ? { value: null, sensitive: true } : { value: target.value });
                             if (data) queueEvent(data);
                         }
                     }, true);
@@ -480,8 +513,12 @@ export async function startStepRecorder(initialUrl?: string, mode: RecordingMode
             await page.evaluate(engineScript);
             await page.evaluate(eventWiringScript);
 
-            // FILE CHOOSER — intercept native OS file dialogs to capture real paths
-            page.on('filechooser', async (chooser: any) => {
+        }
+
+        // FILE CHOOSER — intercept native OS file dialogs to capture real paths.
+        // Handler refs are kept so stopStepRecorder can detach them (R-1).
+        {
+            fileChooserHandler = async (chooser: any) => {
                 if (!isRecordingSteps) return;
 
                 // Build locators by reading element attributes directly (more reliable
@@ -507,19 +544,27 @@ export async function startStepRecorder(initialUrl?: string, mode: RecordingMode
                     locators = [{ strategy: 'css', value: 'input[type="file"]', confidence: 0.5 }];
                 }
 
-                const filePath = await vscode.window.showInputBox({
-                    prompt: 'File path to upload — leave blank to insert a TODO placeholder in the script',
-                    placeHolder: '/absolute/path/to/file.pdf',
-                    ignoreFocusOut: true,
-                });
-
-                // undefined = Escape pressed, '' = blank submitted — both become placeholder
-                const resolvedPath = filePath?.trim() ?? '';
-
-                if (resolvedPath) {
-                    await chooser.setFiles(resolvedPath);
+                let resolvedPath: string;
+                if (agentUploadPaths) {
+                    // explorer_file_upload sets the files itself; just record what it used.
+                    resolvedPath = agentUploadPaths[0] ?? '';
+                    agentUploadPaths = undefined;
                 } else {
-                    try { await chooser.setFiles([]); } catch { /* ignore — dialog dismissed */ }
+                    fileChooserCts = new vscode.CancellationTokenSource();
+                    const filePath = await vscode.window.showInputBox({
+                        prompt: 'File path to upload — leave blank to insert a TODO placeholder in the script',
+                        placeHolder: '/absolute/path/to/file.pdf',
+                        ignoreFocusOut: true,
+                    }, fileChooserCts.token);
+                    fileChooserCts.dispose();
+                    fileChooserCts = undefined;
+
+                    // undefined = Escape pressed / cancelled, '' = blank — both become placeholder
+                    resolvedPath = filePath?.trim() ?? '';
+
+                    try {
+                        await chooser.setFiles(resolvedPath ? resolvedPath : []);
+                    } catch { /* ignore — dialog dismissed or page closed */ }
                 }
 
                 const fileName = resolvedPath
@@ -532,9 +577,11 @@ export async function startStepRecorder(initialUrl?: string, mode: RecordingMode
                     locators,
                     description: fileName ? `Uploaded file "${fileName}"` : 'File upload (path not specified)',
                 });
-            });
+            };
+            page.on('filechooser', fileChooserHandler);
         }
 
+        recordedPage = page;
         isRecordingSteps = true;
         const startMsg = currentLogDir
             ? `Recording started! Log directory: ${currentLogDir}`
@@ -545,7 +592,7 @@ export async function startStepRecorder(initialUrl?: string, mode: RecordingMode
             outputChannel.show(true);
             outputChannel.appendLine(`\n${'='.repeat(60)}`);
             outputChannel.appendLine(`[WebCure Step Recorder] ACTIVE`);
-            outputChannel.appendLine(`Interact with the browser normally. Steps are being recorded to: ${currentMarkdownPath}`);
+            outputChannel.appendLine(`Interact with the browser normally. Steps are being recorded to: ${currentMarkdownPath ?? `a ${mode} script written to the workspace root when recording stops`}`);
             outputChannel.appendLine(`${'='.repeat(60)}\n`);
         }
 
@@ -561,7 +608,7 @@ export async function startStepRecorder(initialUrl?: string, mode: RecordingMode
         }
 
         // Listen for the page closing to stop recording automatically
-        page.on('close', () => {
+        pageCloseHandler = () => {
             if (isRecordingSteps) {
                 // Capture the markdown path before it could be cleared
                 const mdPath = currentMarkdownPath;
@@ -575,27 +622,57 @@ export async function startStepRecorder(initialUrl?: string, mode: RecordingMode
 
                 // Wait for the queue to drain, then stop
                 stepQueue.finally(() => {
-                    stopStepRecorder();
+                    void stopStepRecorder();
                 });
             }
-        });
+        };
+        page.on('close', pageCloseHandler);
+        return true;
 
     } catch (error: any) {
         vscode.window.showErrorMessage(`Failed to start Browser Session: ${error.message}`);
         isRecordingSteps = false;
+        detachPageHandlers();
+        return false;
     }
+}
+
+function detachPageHandlers() {
+    fileChooserCts?.cancel();
+    if (recordedPage) {
+        if (fileChooserHandler) recordedPage.off('filechooser', fileChooserHandler);
+        if (pageCloseHandler) recordedPage.off('close', pageCloseHandler);
+    }
+    recordedPage = undefined;
+    fileChooserHandler = undefined;
+    pageCloseHandler = undefined;
 }
 
 /**
  * Stops the step recorder and opens the generated output file(s).
  */
-export async function stopStepRecorder() {
-    if (!isRecordingSteps) {
-        vscode.window.showWarningMessage('Browser Session is not currently active.');
-        return;
+export async function stopStepRecorder(): Promise<StopResult | undefined> {
+    if (!isRecordingSteps || isStopping) {
+        if (!isStopping) vscode.window.showWarningMessage('Browser Session is not currently active.');
+        return undefined;
     }
+    isStopping = true;
+    try {
+        return await doStopStepRecorder();
+    } finally {
+        isStopping = false;
+    }
+}
+
+async function doStopStepRecorder(): Promise<StopResult> {
+    // Detach first so a pending file chooser no longer blocks (R-1), then let queued
+    // steps finish writing, but never wait longer than 3 seconds.
+    detachPageHandlers();
+    await Promise.race([stepQueue.catch(() => undefined), new Promise(r => setTimeout(r, 3000))]);
 
     isRecordingSteps = false;
+    pendingAssertionType = null;
+    const result: StopResult = { steps: recordedStepsData.length };
     const stoppedMode = currentRecordingMode;
     const stepsSnapshot = [...recordedStepsData];
     const savedLogDir = currentLogDir;
@@ -611,6 +688,7 @@ export async function stopStepRecorder() {
 
     // ── Markdown output ──────────────────────────────────────────────────
     if (isMarkdownMode(stoppedMode) && savedMarkdownPath && fs.existsSync(savedMarkdownPath)) {
+        result.markdownPath = savedMarkdownPath;
         vscode.window.showInformationMessage(`Recording stopped. Opening log file: ${savedMarkdownPath}`);
         try {
             const uri = vscode.Uri.file(savedMarkdownPath);
@@ -645,6 +723,7 @@ export async function stopStepRecorder() {
             }
 
             fs.writeFileSync(pyPath, pyScript, 'utf8');
+            result.scriptPath = pyPath;
 
             const pyUri = vscode.Uri.file(pyPath);
             const pyDoc = await vscode.workspace.openTextDocument(pyUri);
@@ -661,6 +740,7 @@ export async function stopStepRecorder() {
     currentDefaultWaitSeconds = 0;
     stepCounter = 0;
     recordedStepsData = [];
+    return result;
 }
 
 // ─── Python Test Script Generation ────────────────────────────────────────────
@@ -673,6 +753,37 @@ function pyStr(val: any): string {
         .replace(/\r/g, '\\r')
         .replace(/\t/g, '\\t');
     return `"${s}"`;
+}
+
+/**
+ * Python expression for a typed value. Sensitive values (passwords, tokens) are never
+ * written to the script: they're read from WEBCURE_SECRET_<n> or prompted at run time.
+ */
+function pyValueExpr(step: any, stepNum: number): string {
+    if (step.sensitive) {
+        const label = String(step.label || step.accessibleName || step.name || 'secret').replace(/\s+/g, ' ').trim().substring(0, 40);
+        return `_secret(${pyStr(`WEBCURE_SECRET_${stepNum}`)}, ${pyStr(`Value for '${label}': `)})`;
+    }
+    return pyStr(step.value ?? '');
+}
+
+/** Map a recorded locator (strategy/value) to a live Playwright locator — mirrors Python `_resolve_locator`. */
+export function recordedLocatorToPlaywright(page: Page, strategy: string, value: string) {
+    switch (strategy) {
+        case 'id': return page.locator(`[id="${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"]`);
+        case 'testId':
+        case 'css': return page.locator(value);
+        case 'xpath': return page.locator(`xpath=${value}`);
+        case 'name': return page.locator(`[name="${value.replace(/"/g, '\\"')}"]`);
+        case 'ariaLabel': return page.getByLabel(value);
+        case 'linkText': return page.getByRole('link', { name: value });
+        case 'text': return page.getByText(value, { exact: true });
+        case 'aria': {
+            const m = value.match(/^(\w+)\[name="(.*)"\]$/);
+            return m ? page.getByRole(m[1] as any, { name: m[2] }) : page.getByRole(value as any);
+        }
+        default: return page.locator(value);
+    }
 }
 
 /** Serialise a locators array as a Python list literal (multi-line, indented). */
@@ -709,7 +820,7 @@ function stepToPythonLines(step: any, stepNum: number, indent: string): string[]
         const navUrl = url || (typeof text === 'string' ? text.replace(/^Navigated to /, '').trim() : '');
         if (navUrl) {
             lines.push(`${indent}page.goto(${pyStr(navUrl)})`);
-            lines.push(`${indent}page.wait_for_load_state("networkidle")`);
+            lines.push(`${indent}page.wait_for_load_state("load")`);
         } else {
             lines.push(`${indent}# (navigate — URL not captured)`);
         }
@@ -824,7 +935,7 @@ function stepToPythonLines(step: any, stepNum: number, indent: string): string[]
         const selectVal = step.label || value || '';
         lines.push(`${indent}self_healing_select(page, ${locRepr}, ${pyStr(selectVal)})`);
     } else if (type === 'type') {
-        lines.push(`${indent}self_healing_fill(page, ${locRepr}, ${pyStr(value ?? '')})`);
+        lines.push(`${indent}self_healing_fill(page, ${locRepr}, ${pyValueExpr(step, stepNum)})`);
     } else if (type === 'keydown' && key) {
         lines.push(`${indent}self_healing_press(page, ${locRepr}, ${pyStr(key)})`);
     } else {
@@ -836,12 +947,20 @@ function stepToPythonLines(step: any, stepNum: number, indent: string): string[]
 }
 
 const PYTHON_HELPERS = `
+import os
 import re
 import sys
 import time
+import getpass
 import logging
 from datetime import datetime
 from playwright.sync_api import sync_playwright, TimeoutError as PWTimeoutError
+
+
+def _secret(env_name: str, prompt: str) -> str:
+    """Sensitive values are never stored in the script: read from env, else prompt."""
+    value = os.environ.get(env_name)
+    return value if value is not None else getpass.getpass(prompt)
 
 # ---------------------------------------------------------------------------
 # Logging setup
@@ -903,7 +1022,7 @@ def _resolve_locator(page, strategy: str, value: str):
         m = re.search(r'"([^"]+)"', value)
         return page.get_by_test_id(m.group(1) if m else value)
     elif strategy == "id":
-        return page.locator(f"#{value}")
+        return page.locator('[id="' + value.replace('\\\\', '\\\\\\\\').replace('"', '\\\\"') + '"]')
     elif strategy == "aria":
         m = re.match(r'^([\\w][\\w-]*)\\[name="([^"]+)"\\]$', value)
         if m:
@@ -1019,8 +1138,10 @@ def assert_element_visible(page, locators: list, timeout: int = WAIT_TIMEOUT):
 
 
 def assert_element_not_visible(page, locators: list, timeout: int = 2000):
-    """Assert that no element matching the locators is visible."""
-    last_err = None
+    """Assert that no element matching ANY of the locators is visible.
+
+    Passes only when every locator resolves to hidden/absent elements within the timeout.
+    """
     ordered = sorted(locators, key=lambda l: l.get("confidence", 0), reverse=True)
     for loc in ordered:
         strategy = loc.get("strategy", "css")
@@ -1028,14 +1149,10 @@ def assert_element_not_visible(page, locators: list, timeout: int = 2000):
         if not value:
             continue
         try:
-            el = _resolve_locator(page, strategy, value)
+            el = _resolve_locator(page, strategy, value).first
             el.wait_for(state="hidden", timeout=timeout)
-            return  # success — element is hidden or detached
-        except Exception as e:
-            last_err = e
-    # If none of the locators found ANY element, that also counts as not visible
-    if last_err:
-        return  # element truly not found → assertion passes
+        except Exception:
+            raise AssertionError(f"Expected element to be hidden, but it is still visible ({strategy}={value})")
 
 
 def assert_element_text(page, locators: list, expected_text: str, timeout: int = WAIT_TIMEOUT):
@@ -1401,8 +1518,8 @@ async function processAssertionClick(eventData: any): Promise<any | null> {
             try {
                 const locators = eventData.locators;
                 const bestLoc = [...locators].sort((a: any, b: any) => (b.confidence || 0) - (a.confidence || 0))[0];
-                const el = page.locator(bestLoc.strategy === 'css' ? bestLoc.value : `xpath=${bestLoc.value}`);
-                currentValue = await el.getAttribute(attrName) || '';
+                const el = recordedLocatorToPlaywright(page, bestLoc.strategy, bestLoc.value).first();
+                currentValue = await el.getAttribute(attrName, { timeout: 2000 }) || '';
             } catch { /* use empty */ }
         }
         const attrValue = await vscode.window.showInputBox({
@@ -1441,12 +1558,20 @@ export function generateStepsPythonScript(steps: any[], defaultWaitSeconds = 0):
     lines.push(PYTHON_HELPERS);
     lines.push('');
     lines.push('# ---------------------------------------------------------------------------');
+    lines.push('# Run configuration (override with environment variables)');
+    lines.push('# ---------------------------------------------------------------------------');
+    lines.push('HEADLESS = os.environ.get("HEADLESS", "0").lower() in ("1", "true", "yes")');
+    lines.push('BROWSER_CHANNEL = os.environ.get("BROWSER_CHANNEL", "chrome")  # chrome | msedge | "" for bundled chromium');
+    lines.push('STORAGE_STATE = os.environ.get("STORAGE_STATE", "")  # e.g. .webcure/sessions/saviynt.json (explorer_session save)');
+    lines.push('');
+    lines.push('# ---------------------------------------------------------------------------');
     lines.push('# Recorded test flow');
     lines.push('# ---------------------------------------------------------------------------');
     lines.push('def test_recorded_flow():');
     lines.push('    with sync_playwright() as p:');
-    lines.push('        browser = p.chromium.launch(headless=False)');
-    lines.push('        page = browser.new_page()');
+    lines.push('        browser = p.chromium.launch(headless=HEADLESS, channel=BROWSER_CHANNEL or None)');
+    lines.push('        context = browser.new_context(storage_state=STORAGE_STATE if STORAGE_STATE and os.path.exists(STORAGE_STATE) else None)');
+    lines.push('        page = context.new_page()');
     lines.push('        _has_failure = False');
     lines.push('');
 
@@ -1468,9 +1593,9 @@ export function generateStepsPythonScript(steps: any[], defaultWaitSeconds = 0):
         // Extract the comment line (first line starting with #) as description
         const commentLine = stepLines.find(l => l.trim().startsWith('# Step'));
         const desc = commentLine
-            ? commentLine.trim().replace(/^# /, '').replace(/^Step \\d+:\\s*/, '')
+            ? commentLine.trim().replace(/^# /, '').replace(/^Step \d+:\s*/, '')
             : `Step ${stepNum}`;
-        const pyDesc = desc.replace(/'/g, "\\'");
+        const pyDesc = pyStr(desc);
 
         // Wrap step in try/except for pass/fail tracking
         lines.push(`${indent}try:`);
@@ -1482,9 +1607,9 @@ export function generateStepsPythonScript(steps: any[], defaultWaitSeconds = 0):
                 lines.push(`    ${l}`);
             }
         }
-        lines.push(`${indent}    _record_step(${stepNum}, '${pyDesc}', True)`);
+        lines.push(`${indent}    _record_step(${stepNum}, ${pyDesc}, True)`);
         lines.push(`${indent}except Exception as _e:`);
-        lines.push(`${indent}    _record_step(${stepNum}, '${pyDesc}', False, str(_e)[:200])`);
+        lines.push(`${indent}    _record_step(${stepNum}, ${pyDesc}, False, str(_e)[:200])`);
         lines.push(`${indent}    _has_failure = True`);
         lines.push('');
     }
@@ -1682,9 +1807,9 @@ function stepToHeliumLines(step: any, stepNum: number, indent: string): string[]
         const label = heliumLabel(step);
         if (label && label.length <= 80) {
             // Type into the visible field by its label; fall back to locators.
-            lines.push(`${indent}gui_write(${pyStr(value ?? '')}, TextField(${pyStr(label)}), ${locRepr})`);
+            lines.push(`${indent}gui_write(${pyValueExpr(step, stepNum)}, TextField(${pyStr(label)}), ${locRepr})`);
         } else {
-            lines.push(`${indent}self_healing_fill(${locRepr}, ${pyStr(value ?? '')})`);
+            lines.push(`${indent}self_healing_fill(${locRepr}, ${pyValueExpr(step, stepNum)})`);
         }
     } else if (type === 'keydown' && key) {
         // press() acts on the focused element (visible-UI idiom); locator fallback.
@@ -1698,11 +1823,19 @@ function stepToHeliumLines(step: any, stepNum: number, indent: string): string[]
 }
 
 const HELIUM_HELPERS = `
+import os
 import re
 import sys
 import time
+import getpass
 import logging
 from datetime import datetime
+
+
+def _secret(env_name: str, prompt: str) -> str:
+    """Sensitive values are never stored in the script: read from env, else prompt."""
+    value = os.environ.get(env_name)
+    return value if value is not None else getpass.getpass(prompt)
 
 from helium import (
     start_chrome, go_to, kill_browser, get_driver, wait_until,
@@ -1970,10 +2103,8 @@ def assert_element_not_visible(locators: list, timeout: int = 2):
             continue
         try:
             WebDriverWait(driver, timeout).until(EC.invisibility_of_element_located((by, sel)))
-            return  # success — element is hidden or detached
         except Exception:
-            continue
-    return  # no element matched at all → also counts as not visible
+            raise AssertionError(f"Expected element to be hidden, but it is still visible ({by}={sel})")
 
 
 def assert_element_text(locators: list, expected_text: str, timeout: int = WAIT_TIMEOUT):
@@ -2077,7 +2208,7 @@ export function generateStepsHeliumScript(steps: any[], defaultWaitSeconds = 0):
     lines.push('# Recorded test flow');
     lines.push('# ---------------------------------------------------------------------------');
     lines.push('def test_recorded_flow():');
-    lines.push('    start_chrome(headless=False)');
+    lines.push('    start_chrome(headless=os.environ.get("HEADLESS", "0").lower() in ("1", "true", "yes"))');
     lines.push('    _has_failure = False');
     lines.push('    try:');
 
@@ -2101,7 +2232,7 @@ export function generateStepsHeliumScript(steps: any[], defaultWaitSeconds = 0):
         const desc = commentLine
             ? commentLine.trim().replace(/^# /, '').replace(/^Step \d+:\s*/, '')
             : `Step ${stepNum}`;
-        const pyDesc = desc.replace(/'/g, "\\'");
+        const pyDesc = pyStr(desc);
 
         // Wrap step in try/except for pass/fail tracking
         lines.push(`${indent}try:`);
@@ -2112,9 +2243,9 @@ export function generateStepsHeliumScript(steps: any[], defaultWaitSeconds = 0):
                 lines.push(`    ${l}`);
             }
         }
-        lines.push(`${indent}    _record_step(${stepNum}, '${pyDesc}', True)`);
+        lines.push(`${indent}    _record_step(${stepNum}, ${pyDesc}, True)`);
         lines.push(`${indent}except Exception as _e:`);
-        lines.push(`${indent}    _record_step(${stepNum}, '${pyDesc}', False, str(_e)[:200])`);
+        lines.push(`${indent}    _record_step(${stepNum}, ${pyDesc}, False, str(_e)[:200])`);
         lines.push(`${indent}    _has_failure = True`);
         lines.push('');
     }

@@ -12,2349 +12,938 @@
  * limitations under the License.
  */
 
+// ---------------------------------------------------------------------------
+// WebCure -- Core browser tools (explorer_*)
+// ---------------------------------------------------------------------------
+//
+// Every element-targeting tool accepts the same target fields (see
+// core/targeting.ts): ref, selector, text, role+name, label, placeholder,
+// testId, exact, nth, frame, within, toLeftOf/toRightOf/above/below/near.
+// Failures throw ToolError so callers get {code, message, hint}.
+// ---------------------------------------------------------------------------
+
 import * as vscode from 'vscode';
+import * as fs from 'fs';
+import type { Locator, Page } from 'playwright-core';
 import { BrowserManager } from './browserManager';
-import * as os from 'os';
-import * as path from 'path';
+import { markAgentUpload } from './recorder/step-recorder';
+import { ToolError, textPart, imagePart, result, textResult, truncate } from './core/errors';
+import { getBrowserSettings, getMaxOutputChars, isEvaluateAllowed } from './core/settings';
+import { describeTarget, hasTarget, resolveAll, resolveTarget } from './core/targeting';
+import { captureSnapshot, countRefs, filterSnapshot } from './core/snapshot';
+import {
+	artifactPath, locate, pickTarget, prepared, requireTarget, resolveUserPath, stringify,
+	targetLabel, waitAfter, withData, withDialogCapture,
+} from './tools/common';
 
-function textPart(text: string) {
-	return new (vscode as any).LanguageModelTextPart(text);
-}
+export { ScrapeMenuTool, ScrapePageTool } from './tools/scrape-tools';
 
-function result(parts: any[]) {
-	return new (vscode as any).LanguageModelToolResult(parts);
-}
+type Opts<T> = vscode.LanguageModelToolInvocationOptions<T>;
+type Prep<T> = vscode.LanguageModelToolInvocationPrepareOptions<T>;
+type WaitAfter = number | 'load' | 'domcontentloaded' | 'networkidle';
 
-/**
- * Parse and get a Playwright locator from a selector string
- * Supports: CSS selectors, xpath=..., link=..., text=...
- */
-function getLocator(page: any, selector: string) {
-	// Handle link= prefix (search for links by text)
-	if (selector.startsWith('link=')) {
-		const linkText = selector.substring(5);
-		return page.getByRole('link', { name: linkText });
-	}
-	
-	// Handle text= prefix (search by text content)
-	if (selector.startsWith('text=')) {
-		const text = selector.substring(5);
-		return page.getByText(text, { exact: false });
-	}
-	
-	// Handle xpath= prefix or XPath starting with //
-	if (selector.startsWith('xpath=')) {
-		return page.locator(`xpath=${selector.substring(6)}`);
-	}
-	if (selector.startsWith('//') || selector.startsWith('(//')) {
-		return page.locator(`xpath=${selector}`);
-	}
-	
-	// Default: treat as CSS selector
-	return page.locator(selector);
-}
-
-async function locatorByText(page: any, text: string) {
-	return page.getByText(text, { exact: false });
-}
-
-/**
- * Unified element targeting - supports ref, text, selector, and positional options
- * Used by multiple tools for consistent element finding
- */
-interface UnifiedTargetParams {
+/** Target fields accepted by every element tool. */
+export interface TargetInput {
+	element?: string;
 	ref?: string;
-	text?: string;
 	selector?: string;
+	text?: string;
+	role?: string;
+	name?: string;
+	label?: string;
+	placeholder?: string;
+	testId?: string;
+	exact?: boolean;
+	nth?: number;
+	frame?: string;
+	within?: string;
 	toLeftOf?: string;
 	toRightOf?: string;
 	above?: string;
 	below?: string;
+	near?: string;
+	timeout?: number;
 }
 
-async function findElementByUnifiedTarget(page: any, params: UnifiedTargetParams): Promise<{ element: any; error?: string }> {
-	const { ref, text, selector, toLeftOf, toRightOf, above, below } = params;
-	
-	let elementHandle: any = null;
-	
-	// Strategy 1: Get by ref (from explorer_find or explorer_snapshot)
-	if (ref) {
-		elementHandle = BrowserManager.getElementByRef(ref);
-		if (!elementHandle) {
-			return { element: null, error: `Element with ref="${ref}" not found. Use explorer_find or explorer_snapshot first.` };
-		}
-		return { element: elementHandle };
-	}
-	
-	// Strategy 2: Find by text or selector with optional positional filtering
-	if (text || selector) {
-		let locator: any;
-		if (text) {
-			locator = page.getByText(text, { exact: false });
-		} else {
-			locator = getLocator(page, selector!);
-		}
-		
-		// Apply relative positioning if specified
-		if (toLeftOf || toRightOf || above || below) {
-			const referenceText = toLeftOf || toRightOf || above || below;
-			const refLocator = page.getByText(referenceText!, { exact: false });
-			const refElement = await refLocator.first().elementHandle();
-			const refBox = await refElement?.boundingBox();
-			
-			if (!refBox) {
-				return { element: null, error: `Reference element "${referenceText}" not found.` };
-			}
-			
-			// Find all candidates and filter by position
-			const count = await locator.count();
-			for (let i = 0; i < count; i++) {
-				const el = await locator.nth(i).elementHandle();
-				const box = await el?.boundingBox();
-				if (!box) continue;
-				
-				const elCenterX = box.x + box.width / 2;
-				const elCenterY = box.y + box.height / 2;
-				const refCenterX = refBox.x + refBox.width / 2;
-				const refCenterY = refBox.y + refBox.height / 2;
-				
-				let matches = false;
-				if (toLeftOf) matches = elCenterX < refBox.x && Math.abs(elCenterY - refCenterY) < 50;
-				else if (toRightOf) matches = elCenterX > refBox.x + refBox.width && Math.abs(elCenterY - refCenterY) < 50;
-				else if (above) matches = elCenterY < refBox.y && Math.abs(elCenterX - refCenterX) < 100;
-				else if (below) matches = elCenterY > refBox.y + refBox.height && Math.abs(elCenterX - refCenterX) < 100;
-				
-				if (matches) {
-					elementHandle = el;
-					break;
-				}
-			}
-		} else {
-			elementHandle = await locator.first().elementHandle();
-		}
-	}
-	
-	if (!elementHandle) {
-		return { element: null, error: 'Could not find matching element. Provide ref, text, or selector.' };
-	}
-	
-	return { element: elementHandle };
+function normalizeUrl(url: string): string {
+	const u = url.trim();
+	if (/^[a-z][a-z0-9+.-]*:/i.test(u)) return u;
+	if (u.startsWith('/')) return `file://${u}`;
+	if (/^(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/.test(u)) return `http://${u}`;
+	return `https://${u}`;
 }
 
-export interface NavigateParams { url: string; waitUntil?: 'load'|'domcontentloaded'|'networkidle'; }
+async function pageSummary(page: Page): Promise<string> {
+	const title = await page.title().catch(() => '');
+	return `URL: ${page.url()}\nTitle: ${title}`;
+}
+
+// ---------------------------------------------------------------------------
+// Navigation
+// ---------------------------------------------------------------------------
+
+export interface NavigateParams {
+	url?: string;
+	action?: 'goto' | 'back' | 'forward' | 'reload';
+	waitUntil?: 'load' | 'domcontentloaded' | 'networkidle' | 'commit';
+	timeout?: number;
+	newTab?: boolean;
+}
 export class NavigateTool implements vscode.LanguageModelTool<NavigateParams> {
-	async prepareInvocation(options: vscode.LanguageModelToolInvocationPrepareOptions<NavigateParams>) {
-		return {
-			invocationMessage: `Navigating to ${options.input.url}`,
-			confirmationMessages: {
-				title: 'Open webpage',
-				message: new vscode.MarkdownString(`Navigate to: ${options.input.url}\n\nwaitUntil: ${options.input.waitUntil ?? 'load'}`)
-			}
-		};
+	async prepareInvocation(options: Prep<NavigateParams>) {
+		const { url, action } = options.input;
+		const what = action && action !== 'goto' ? action : `to ${url}`;
+		return prepared(`Navigating ${what}`, { title: 'Open webpage', message: `Navigate ${what}` });
 	}
-	async invoke(options: vscode.LanguageModelToolInvocationOptions<NavigateParams>) {
-		const page = await BrowserManager.getPage();
+	async invoke(options: Opts<NavigateParams>) {
+		const { url, action = 'goto', waitUntil = 'load', timeout = 60000, newTab } = options.input;
+		let page = await BrowserManager.getPage();
+		if (action === 'back') {
+			const r = await page.goBack({ waitUntil, timeout });
+			return textResult(`${r ? 'Navigated back' : 'No previous page in history'}\n${await pageSummary(page)}`);
+		}
+		if (action === 'forward') {
+			const r = await page.goForward({ waitUntil, timeout });
+			return textResult(`${r ? 'Navigated forward' : 'No next page in history'}\n${await pageSummary(page)}`);
+		}
+		if (action === 'reload') {
+			await page.reload({ waitUntil, timeout });
+			return textResult(`Reloaded\n${await pageSummary(page)}`);
+		}
+		if (!url) throw new ToolError('INVALID_ARGS', 'url is required for navigate.', 'Pass url, or action=back|forward|reload.');
+		const target = normalizeUrl(url);
+		if (newTab) page = await BrowserManager.newTab();
+		const started = Date.now();
 		try {
-			await page.goto(options.input.url, { waitUntil: options.input.waitUntil ?? 'load' });
-			const title = await page.title();
-			const url = page.url();
-			return result([textPart(`Navigated to ${url}\nTitle: ${title}`)]);
+			const response = await page.goto(target, { waitUntil, timeout });
+			const status = response ? ` (HTTP ${response.status()})` : '';
+			return withData(textResult(`Navigated to ${page.url()}${status}\nTitle: ${await page.title()}`),
+				{ url: page.url(), title: await page.title(), status: response?.status() });
 		} catch (error: any) {
-			// Check if this was a download
-			if (error.message && error.message.includes('Download is starting')) {
-				// Wait a bit for the download event to fire
-				await new Promise(resolve => setTimeout(resolve, 1000));
-				const downloadPath = BrowserManager.getLastDownloadPath();
-				if (downloadPath) {
-					return result([textPart(`Download started successfully.\nFile saved to: ${downloadPath}`)]);
-				} else {
-					return result([textPart(`Download initiated for: ${options.input.url}\nNote: File should be saved to your browser's default downloads folder.`)]);
-				}
+			if (error?.message?.includes('Download is starting')) {
+				const d = await BrowserManager.waitForDownload(30000, started).catch(() => undefined);
+				if (d?.path) return textResult(`Download completed.\nFile saved to: ${d.path}`);
+				return textResult(`Download started for ${target}. Use explorer_downloads to check its status.`);
 			}
 			throw error;
 		}
 	}
 }
 
-export interface ResizeParams { preset?: 'fullscreen'; width?: number; height?: number; }
+export interface NavigateBackParams {}
+export class NavigateBackTool implements vscode.LanguageModelTool<NavigateBackParams> {
+	async prepareInvocation() { return prepared('Going back', { title: 'Navigate back', message: 'Go back to the previous page' }); }
+	async invoke() {
+		const page = await BrowserManager.getPage();
+		const r = await page.goBack({ waitUntil: 'load' });
+		return textResult(`${r ? 'Navigated back' : 'No previous page in history'}\n${await pageSummary(page)}`);
+	}
+}
+
+export interface ResizeParams { preset?: 'fullscreen' | 'mobile' | 'tablet' | 'desktop'; width?: number; height?: number; }
+const RESIZE_PRESETS: Record<string, { width: number; height: number }> = {
+	mobile: { width: 390, height: 844 },
+	tablet: { width: 820, height: 1180 },
+	desktop: { width: 1440, height: 900 },
+};
 export class ResizeTool implements vscode.LanguageModelTool<ResizeParams> {
-	async prepareInvocation(options: vscode.LanguageModelToolInvocationPrepareOptions<ResizeParams>) {
+	async prepareInvocation(options: Prep<ResizeParams>) {
 		const { preset, width, height } = options.input;
-		return {
-			invocationMessage: 'Resizing browser viewport',
-			confirmationMessages: {
-				title: 'Resize browser',
-				message: new vscode.MarkdownString(preset ? `Preset: ${preset}` : `Size: ${width} x ${height}`)
-			}
-		};
+		return prepared(`Resizing viewport to ${preset ?? `${width}x${height}`}`);
 	}
-	async invoke(options: vscode.LanguageModelToolInvocationOptions<ResizeParams>) {
+	async invoke(options: Opts<ResizeParams>) {
 		const page = await BrowserManager.getPage();
-		if (options.input.preset === 'fullscreen') {
+		const { preset } = options.input;
+		if (preset === 'fullscreen') {
 			try {
-				// Use CDP to maximize the browser window
-				const cdpSession = await page.context().newCDPSession(page);
-				
-				// Get the window ID first
-				const { windowId } = await cdpSession.send('Browser.getWindowForTarget');
-				
-				// Maximize the window
-				await cdpSession.send('Browser.setWindowBounds', {
-					windowId,
-					bounds: { windowState: 'maximized' }
-				});
-				
-				// Wait a moment for the window to maximize
+				const cdp = await page.context().newCDPSession(page);
+				const { windowId } = await cdp.send('Browser.getWindowForTarget');
+				await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'maximized' } });
 				await page.waitForTimeout(300);
-				
-				// Get the actual bounds after maximizing
-				const { bounds } = await cdpSession.send('Browser.getWindowBounds', { windowId });
-				
-				// Calculate viewport size (window size minus browser chrome)
-				const chromeHeight = 85;
-				const viewportWidth = bounds.width || 1920;
-				const viewportHeight = (bounds.height || 1080) - chromeHeight;
-				
-				// Set viewport size - this may unmaximize the window
-				await page.setViewportSize({ width: viewportWidth, height: viewportHeight });
-				
-				// Re-maximize the window after setting viewport
-				await cdpSession.send('Browser.setWindowBounds', {
-					windowId,
-					bounds: { windowState: 'maximized' }
-				});
-				
-				return result([textPart(`Viewport set to ${viewportWidth}x${viewportHeight} (maximized window)`)]);
+				const { bounds } = await cdp.send('Browser.getWindowBounds', { windowId });
+				const width = bounds.width || 1920;
+				const height = (bounds.height || 1080) - 85;
+				await page.setViewportSize({ width, height });
+				await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'maximized' } });
+				await cdp.detach().catch(() => undefined);
+				return textResult(`Viewport set to ${width}x${height} (maximized window)`);
 			} catch (error: any) {
-				// Fallback to a reasonable default if CDP fails
 				await page.setViewportSize({ width: 1920, height: 1080 });
-				return result([textPart(`Viewport set to 1920x1080 (fallback - CDP error: ${error.message})`)]);
+				return textResult(`Viewport set to 1920x1080 (window maximize unavailable: ${error.message})`);
 			}
 		}
-		const width = options.input.width ?? 1366;
-		const height = options.input.height ?? 768;
+		const p = preset ? RESIZE_PRESETS[preset] : undefined;
+		const width = p?.width ?? options.input.width ?? 1366;
+		const height = p?.height ?? options.input.height ?? 768;
+		if (width < 100 || height < 100 || width > 7680 || height > 4320) {
+			throw new ToolError('INVALID_ARGS', `Invalid viewport ${width}x${height}.`, 'Use 100–7680 wide and 100–4320 high.');
+		}
 		await page.setViewportSize({ width, height });
-		return result([textPart(`Viewport set to ${width}x${height}`)]);
+		return textResult(`Viewport set to ${width}x${height}`);
 	}
 }
 
-export interface ExtractParams { selector?: string; maxLength?: number; trimWhitespace?: boolean; }
-export class ExtractTool implements vscode.LanguageModelTool<ExtractParams> {
-	async prepareInvocation(options: vscode.LanguageModelToolInvocationPrepareOptions<ExtractParams>) {
-		return {
-			invocationMessage: 'Extracting page text',
-			confirmationMessages: { title: 'Extract content', message: new vscode.MarkdownString(options.input.selector ? `Selector: ${options.input.selector}` : 'Whole page') }
+export interface TabsParams { action: 'list' | 'new' | 'close' | 'select'; index?: number; url?: string; title?: string; }
+export class TabsTool implements vscode.LanguageModelTool<TabsParams> {
+	async prepareInvocation(options: Prep<TabsParams>) {
+		const { action, index } = options.input;
+		const msg = `Tabs: ${action}${index !== undefined ? ` #${index}` : ''}`;
+		return action === 'close' ? prepared(msg, { title: 'Close tab', message: msg }) : prepared(msg);
+	}
+	async invoke(options: Opts<TabsParams>) {
+		const { action, url, title } = options.input;
+		let index = options.input.index;
+		const list = async () => {
+			const tabs = await BrowserManager.listTabs();
+			const text = tabs.map(t => `${t.active ? '*' : ' '} [${t.index}] ${t.title || '(untitled)'} — ${t.url}`).join('\n');
+			return withData(textResult(text || 'No tabs open'), tabs);
 		};
-	}
-	async invoke(options: vscode.LanguageModelToolInvocationOptions<ExtractParams>) {
-		const page = await BrowserManager.getPage();
-		let text: string;
-		if (options.input.selector) {
-			const loc = page.locator(options.input.selector);
-			await loc.waitFor({ state: 'visible', timeout: 10000 });
-			text = await loc.innerText();
-		} else {
-			text = await page.evaluate(() => (document.body?.innerText ?? ''));
-		}
-		if (options.input.trimWhitespace !== false) {
-			text = text.replace(/\s+/g, ' ').trim();
-		}
-		const max = options.input.maxLength ?? 8000;
-		if (text.length > max) {
-			text = text.slice(0, max);
-		}
-		return result([textPart(text)]);
-	}
-}
-
-export interface ClickParams {
-	element?: string;        // Human-readable element description
-	ref?: string;            // Element reference from explorer_find/snapshot
-	text?: string;           // Find by visible text (alternative to ref)
-	selector?: string;       // Find by CSS/XPath selector (alternative to ref)
-	button?: 'left'|'right'|'middle';
-	double?: boolean;
-	// Relative positioning
-	toLeftOf?: string;
-	toRightOf?: string;
-	above?: string;
-	below?: string;
-}
-export class ClickTool implements vscode.LanguageModelTool<ClickParams> {
-	async prepareInvocation(options: vscode.LanguageModelToolInvocationPrepareOptions<ClickParams>) {
-		const { ref, text, selector, element, toLeftOf, toRightOf, above, below } = options.input;
-		let target = ref ? `ref=${ref}` : (text ? `text="${text}"` : (selector ? `selector="${selector}"` : element || 'element'));
-		if (toLeftOf) target += ` to left of "${toLeftOf}"`;
-		if (toRightOf) target += ` to right of "${toRightOf}"`;
-		if (above) target += ` above "${above}"`;
-		if (below) target += ` below "${below}"`;
-		return {
-			invocationMessage: `Click ${target}`,
-			confirmationMessages: {
-				title: 'Click element',
-				message: new vscode.MarkdownString(`Click: ${target}`)
+		switch (action) {
+			case 'list':
+				await BrowserManager.getPage();
+				return list();
+			case 'new': {
+				const p = await BrowserManager.newTab(url ? normalizeUrl(url) : undefined);
+				return textResult(`Opened new tab${url ? ` at ${p.url()}` : ''}`);
 			}
-		};
-	}
-	async invoke(options: vscode.LanguageModelToolInvocationOptions<ClickParams>) {
-		const page = await BrowserManager.getPage();
-		const { element, ref, text, selector, button, double, toLeftOf, toRightOf, above, below } = options.input;
-		
-		const { element: elementHandle, error } = await findElementByUnifiedTarget(page, { ref, text, selector, toLeftOf, toRightOf, above, below });
-		if (error || !elementHandle) {
-			return result([textPart(error || 'Could not find element.')]);
-		}
-		
-		const clickAction = double
-			? elementHandle.dblclick({ button: button ?? 'left', timeout: 6000 })
-			: elementHandle.click({ button: button ?? 'left', timeout: 6000 });
-
-		// Race click against a manual timeout — Playwright's click blocks on dialogs
-		const clickDone = clickAction.then(() => 'done' as const).catch(() => 'click-error' as const);
-		const timeout = new Promise<'timeout'>(r => setTimeout(() => r('timeout'), 5000));
-		const raceResult = await Promise.race([clickDone, timeout]);
-
-		if (raceResult === 'timeout' || raceResult === 'click-error') {
-			const dialogInfo = BrowserManager.getLastDialogInfo();
-			if (dialogInfo?.handled) {
-				return result([textPart(`Clicked ${element || text || selector || ref} (dialog: ${dialogInfo.type} "${dialogInfo.message}" — ${dialogInfo.response})`)]);
-			}
-			throw new Error('Click timed out after 5000ms');
-		}
-		return result([textPart(`Clicked ${element || text || selector || ref}`)]);
-	}
-}
-
-export interface HoverParams {
-	element?: string;        // Human-readable element description
-	ref?: string;            // Element reference from explorer_find/snapshot
-	text?: string;           // Find by visible text (alternative to ref)
-	selector?: string;       // Find by CSS/XPath selector (alternative to ref)
-	// Relative positioning
-	toLeftOf?: string;
-	toRightOf?: string;
-	above?: string;
-	below?: string;
-}
-export class HoverTool implements vscode.LanguageModelTool<HoverParams> {
-	async prepareInvocation(options: vscode.LanguageModelToolInvocationPrepareOptions<HoverParams>) {
-		const { ref, text, selector, element, toLeftOf, toRightOf, above, below } = options.input;
-		let target = ref ? `ref=${ref}` : (text ? `text="${text}"` : (selector ? `selector="${selector}"` : element || 'element'));
-		if (toLeftOf) target += ` to left of "${toLeftOf}"`;
-		if (toRightOf) target += ` to right of "${toRightOf}"`;
-		if (above) target += ` above "${above}"`;
-		if (below) target += ` below "${below}"`;
-		return {
-			invocationMessage: `Hover ${target}`,
-			confirmationMessages: {
-				title: 'Hover element',
-				message: new vscode.MarkdownString(`Hover: ${target}`)
-			}
-		};
-	}
-	async invoke(options: vscode.LanguageModelToolInvocationOptions<HoverParams>) {
-		const page = await BrowserManager.getPage();
-		const { element, ref, text, selector, toLeftOf, toRightOf, above, below } = options.input;
-		
-		const { element: elementHandle, error } = await findElementByUnifiedTarget(page, { ref, text, selector, toLeftOf, toRightOf, above, below });
-		if (error || !elementHandle) {
-			return result([textPart(error || 'Could not find element.')]);
-		}
-		
-		await elementHandle.hover();
-		return result([textPart(`Hovered ${element || text || selector || ref}`)]);
-	}
-}
-
-export interface TypeParams {
-	element?: string;        // Human-readable element description
-	ref?: string;            // Element reference from explorer_find/snapshot
-	text?: string;           // Find by visible text (alternative to ref) - NOTE: conflicts with typing text
-	selector?: string;       // Find by CSS/XPath selector (alternative to ref)
-	value: string;           // Text to type (renamed from 'text' to avoid conflict)
-	submit?: boolean;
-	slowly?: boolean;
-	// Relative positioning
-	toLeftOf?: string;
-	toRightOf?: string;
-	above?: string;
-	below?: string;
-}
-export class TypeTool implements vscode.LanguageModelTool<TypeParams> {
-	async prepareInvocation(options: vscode.LanguageModelToolInvocationPrepareOptions<TypeParams>) {
-		const { ref, text, selector, element, value, toLeftOf, toRightOf, above, below } = options.input;
-		let target = ref ? `ref=${ref}` : (text ? `text="${text}"` : (selector ? `selector="${selector}"` : element || 'input'));
-		if (toLeftOf) target += ` to left of "${toLeftOf}"`;
-		if (toRightOf) target += ` to right of "${toRightOf}"`;
-		if (above) target += ` above "${above}"`;
-		if (below) target += ` below "${below}"`;
-		return {
-			invocationMessage: `Type into ${target}`,
-			confirmationMessages: {
-				title: 'Type text',
-				message: new vscode.MarkdownString(`Type into: ${target}\nText: ${value}`)
-			}
-		};
-	}
-	async invoke(options: vscode.LanguageModelToolInvocationOptions<TypeParams>) {
-		const page = await BrowserManager.getPage();
-		const { element, ref, text, selector, value, submit, slowly, toLeftOf, toRightOf, above, below } = options.input;
-		
-		const { element: elementHandle, error } = await findElementByUnifiedTarget(page, { ref, text, selector, toLeftOf, toRightOf, above, below });
-		if (error || !elementHandle) {
-			return result([textPart(error || 'Could not find element.')]);
-		}
-		
-		// Clear and type text
-		await elementHandle.fill('');
-		if (slowly) {
-			for (const ch of value) {
-				await elementHandle.type(ch);
-			}
-		} else {
-			await elementHandle.type(value);
-		}
-		if (submit) {
-			await elementHandle.press('Enter');
-		}
-		return result([textPart(`Typed into ${element || text || selector || ref}`)]);
-	}
-}
-
-export interface TypeFromFileParams {
-	ref?: string;            // Element reference from explorer_find
-	text?: string;           // Find by visible text (alternative to ref)
-	selector?: string;       // Find by selector (alternative to ref)
-	element?: string;        // Human-readable element description
-	filePath: string;        // Path to file containing text to type
-	submit?: boolean;        // Press Enter after typing
-	// Relative positioning (like InteractTool)
-	toLeftOf?: string;
-	toRightOf?: string;
-	above?: string;
-	below?: string;
-}
-export class TypeFromFileTool implements vscode.LanguageModelTool<TypeFromFileParams> {
-	async prepareInvocation(options: vscode.LanguageModelToolInvocationPrepareOptions<TypeFromFileParams>) {
-		const { ref, text, selector, element, filePath, toLeftOf, toRightOf, above, below } = options.input;
-		let target = ref ? `ref=${ref}` : (text ? `text="${text}"` : (selector ? `selector="${selector}"` : element || 'input'));
-		if (toLeftOf) target += ` to left of "${toLeftOf}"`;
-		if (toRightOf) target += ` to right of "${toRightOf}"`;
-		if (above) target += ` above "${above}"`;
-		if (below) target += ` below "${below}"`;
-		
-		return {
-			invocationMessage: `Type file content into ${target}`,
-			confirmationMessages: {
-				title: 'Type text from file',
-				message: new vscode.MarkdownString(`**Target:** ${target}\n**File:** ${filePath}`)
-			}
-		};
-	}
-	async invoke(options: vscode.LanguageModelToolInvocationOptions<TypeFromFileParams>) {
-		const page = await BrowserManager.getPage();
-		const { ref, text, selector, element, filePath, submit, toLeftOf, toRightOf, above, below } = options.input;
-		
-		let elementHandle: any = null;
-		
-		// Get element by ref, text, or selector
-		if (ref) {
-			elementHandle = BrowserManager.getElementByRef(ref);
-			if (!elementHandle) {
-				return result([textPart(`Element with ref="${ref}" not found. Use explorer_find first.`)]);
-			}
-		} else if (text || selector) {
-			// Find element directly
-			let locator: any;
-			if (text) {
-				locator = page.getByText(text, { exact: false });
-			} else {
-				locator = getLocator(page, selector!);
-			}
-			
-			// Apply relative positioning if specified
-			if (toLeftOf || toRightOf || above || below) {
-				const referenceText = toLeftOf || toRightOf || above || below;
-				const refLocator = page.getByText(referenceText!, { exact: false });
-				const refElement = await refLocator.first().elementHandle();
-				const refBox = await refElement?.boundingBox();
-				
-				if (!refBox) {
-					return result([textPart(`Reference element "${referenceText}" not found.`)]);
+			case 'select': {
+				if (index === undefined && title) {
+					const tabs = await BrowserManager.listTabs();
+					const needle = title.toLowerCase();
+					const hit = tabs.find(t => t.title.toLowerCase().includes(needle)) ?? tabs.find(t => t.url.toLowerCase().includes(needle));
+					if (!hit) throw new ToolError('NOT_FOUND', `No tab whose title or URL contains "${title}".`, 'Use action=list to see open tabs.');
+					index = hit.index;
 				}
-				
-				// Find all candidates and filter by position
-				const count = await locator.count();
-				for (let i = 0; i < count; i++) {
-					const el = await locator.nth(i).elementHandle();
-					const box = await el?.boundingBox();
-					if (!box) continue;
-					
-					const elCenterX = box.x + box.width / 2;
-					const elCenterY = box.y + box.height / 2;
-					const refCenterX = refBox.x + refBox.width / 2;
-					const refCenterY = refBox.y + refBox.height / 2;
-					
-					let matches = false;
-					if (toLeftOf) matches = elCenterX < refBox.x && Math.abs(elCenterY - refCenterY) < 50;
-					else if (toRightOf) matches = elCenterX > refBox.x + refBox.width && Math.abs(elCenterY - refCenterY) < 50;
-					else if (above) matches = elCenterY < refBox.y && Math.abs(elCenterX - refCenterX) < 100;
-					else if (below) matches = elCenterY > refBox.y + refBox.height && Math.abs(elCenterX - refCenterX) < 100;
-					
-					if (matches) {
-						elementHandle = el;
-						break;
-					}
+				if (index === undefined) throw new ToolError('INVALID_ARGS', 'index is required to select a tab.', 'Tab indices are 1-based; use action=list to see them.');
+				const p = await BrowserManager.selectTab(index);
+				return textResult(`Selected tab ${index}\n${await pageSummary(p)}`);
+			}
+			case 'close': {
+				const page = await BrowserManager.getPage();
+				const pages = page.context().pages();
+				if (index !== undefined && (index < 1 || index > pages.length)) {
+					throw new ToolError('INVALID_ARGS', `Tab ${index} does not exist (${pages.length} open).`, 'Tab indices are 1-based; use action=list.');
 				}
-			} else {
-				elementHandle = await locator.first().elementHandle();
+				const target = index !== undefined ? pages[index - 1] : page;
+				await target.close();
+				return textResult(`Closed tab${index !== undefined ? ` ${index}` : ''}`);
 			}
-		} else {
-			return result([textPart('Please provide ref, text, or selector to identify the element.')]);
+			default:
+				throw new ToolError('INVALID_ARGS', `Unknown tabs action "${action}".`, 'Use list, new, select or close.');
 		}
-		
-		if (!elementHandle) {
-			return result([textPart('Could not find matching element.')]);
-		}
-		
-		// Read file content
-		const fileUri = vscode.Uri.file(filePath.trim());
-		const fileContent = await vscode.workspace.fs.readFile(fileUri);
-		const fileText = Buffer.from(fileContent).toString('utf8');
-		
-		if (fileText.length === 0) {
-			return result([textPart(`File is empty: ${filePath}`)]);
-		}
-		
-		// Use fill() to set the value directly (type() causes double line breaks due to newline handling)
-		await elementHandle.fill(fileText);
-		
-		if (submit) {
-			await elementHandle.press('Enter');
-		}
-		
-		const target = element || text || selector || ref || 'input';
-		return result([textPart(`Typed ${fileText.length} characters from file into ${target}`)]);
 	}
 }
-
-export interface WaitForParams { time?: number; text?: string; textGone?: string; timeout?: number; }
-export class WaitForTool implements vscode.LanguageModelTool<WaitForParams> {
-	async prepareInvocation(options: vscode.LanguageModelToolInvocationPrepareOptions<WaitForParams>) {
-		return { invocationMessage: 'Waiting', confirmationMessages: { title: 'Wait', message: new vscode.MarkdownString(JSON.stringify(options.input)) } };
-	}
-	async invoke(options: vscode.LanguageModelToolInvocationOptions<WaitForParams>) {
-		const page = await BrowserManager.getPage();
-		const timeout = options.input.timeout ?? 30000;
-		if (options.input.time) {
-			await page.waitForTimeout(options.input.time * 1000);
-			return result([textPart(`Waited ${options.input.time}s`)]);
-		}
-		if (options.input.text) {
-			await page.getByText(options.input.text, { exact: false }).waitFor({ state: 'visible', timeout });
-			return result([textPart(`Text appeared: ${options.input.text}`)]);
-		}
-		if (options.input.textGone) {
-			await page.getByText(options.input.textGone, { exact: false }).waitFor({ state: 'detached', timeout });
-			return result([textPart(`Text disappeared: ${options.input.textGone}`)]);
-		}
-		return result([textPart('No-op')]);
-	}
-}
-
-export interface SelectParams {
-	element?: string;        // Human-readable element description
-	ref?: string;            // Element reference from explorer_find/snapshot
-	text?: string;           // Find by visible text (alternative to ref)
-	selector?: string;       // Find by CSS/XPath selector (alternative to ref)
-	values: string[];        // Values/labels to select
-	// Relative positioning
-	toLeftOf?: string;
-	toRightOf?: string;
-	above?: string;
-	below?: string;
-}
-export class SelectTool implements vscode.LanguageModelTool<SelectParams> {
-	async prepareInvocation(options: vscode.LanguageModelToolInvocationPrepareOptions<SelectParams>) {
-		const { ref, text, selector, element, values, toLeftOf, toRightOf, above, below } = options.input;
-		let target = ref ? `ref=${ref}` : (text ? `text="${text}"` : (selector ? `selector="${selector}"` : element || 'select'));
-		if (toLeftOf) target += ` to left of "${toLeftOf}"`;
-		if (toRightOf) target += ` to right of "${toRightOf}"`;
-		if (above) target += ` above "${above}"`;
-		if (below) target += ` below "${below}"`;
-		return {
-			invocationMessage: `Select option in ${target}`,
-			confirmationMessages: {
-				title: 'Select option',
-				message: new vscode.MarkdownString(`Select in: ${target}\nValues: ${values.join(', ')}`)
-			}
-		};
-	}
-	async invoke(options: vscode.LanguageModelToolInvocationOptions<SelectParams>) {
-		const page = await BrowserManager.getPage();
-		const { element, ref, text, selector, values, toLeftOf, toRightOf, above, below } = options.input;
-		
-		const { element: elementHandle, error } = await findElementByUnifiedTarget(page, { ref, text, selector, toLeftOf, toRightOf, above, below });
-		if (error || !elementHandle) {
-			return result([textPart(error || 'Could not find element.')]);
-		}
-		
-		await elementHandle.selectOption(values);
-		return result([textPart(`Selected option in ${element || text || selector || ref}`)]);
-	}
-}
-
-export interface FieldSpec { name: string; type: 'textbox'|'checkbox'|'radio'|'combobox'; ref: string; value: string; }
-export interface FillFormParams { fields: FieldSpec[]; }
-export class FillFormTool implements vscode.LanguageModelTool<FillFormParams> {
-	async prepareInvocation(options: vscode.LanguageModelToolInvocationPrepareOptions<FillFormParams>) {
-		const preview = options.input.fields.slice(0, 5).map((f: FieldSpec) => `${f.name} (${f.ref}): ${f.value}`).join('\n');
-		return {
-			invocationMessage: 'Fill form fields',
-			confirmationMessages: {
-				title: 'Fill form',
-				message: new vscode.MarkdownString('Fields to fill:\n```\n' + preview + '\n```')
-			}
-		};
-	}
-	async invoke(options: vscode.LanguageModelToolInvocationOptions<FillFormParams>) {
-		for (const f of options.input.fields) {
-			const elementHandle = BrowserManager.getElementByRef(f.ref);
-			if (!elementHandle) {
-				throw new Error(`Element ref "${f.ref}" for field "${f.name}" not found. Take a snapshot first using explorer_snapshot to get element references.`);
-			}
-			
-			switch (f.type) {
-				case 'textbox':
-					await elementHandle.fill(f.value);
-					break;
-				case 'checkbox':
-					await elementHandle.setChecked(f.value.toLowerCase() === 'true');
-					break;
-				case 'radio':
-					await elementHandle.check();
-					break;
-				case 'combobox':
-					await elementHandle.selectOption({ label: f.value });
-					break;
-			}
-		}
-		return result([textPart(`Filled ${options.input.fields.length} field(s)`)]);
-	}
-}
-
-export interface ScreenshotParams { type?: 'png'|'jpeg'; fullPage?: boolean; element?: string; ref?: string; outputPath?: string; }
-export class ScreenshotTool implements vscode.LanguageModelTool<ScreenshotParams> {
-	async prepareInvocation(options: vscode.LanguageModelToolInvocationPrepareOptions<ScreenshotParams>) {
-		const target = options.input.element ? ` of ${options.input.element}` : ' of page';
-		return {
-			invocationMessage: `Capture screenshot${target}`,
-			confirmationMessages: {
-				title: 'Screenshot',
-				message: new vscode.MarkdownString(`Screenshot${target}${options.input.fullPage ? ' (full page)' : ''}${options.input.outputPath ? `\\n**Save to:** ${options.input.outputPath}` : ''}`)
-			}
-		};
-	}
-	async invoke(options: vscode.LanguageModelToolInvocationOptions<ScreenshotParams>) {
-		const ext = options.input.type ?? 'png';
-		// Use outputPath if provided, otherwise use temp directory
-		const filePath = options.input.outputPath?.trim() || path.join(os.tmpdir(), `webexplorer-${Date.now()}.${ext}`);
-		
-		if (options.input.ref) {
-			const elementHandle = BrowserManager.getElementByRef(options.input.ref);
-			if (!elementHandle) {
-				throw new Error(`Element ref "${options.input.ref}" not found. Take a snapshot first using explorer_snapshot to get element references.`);
-			}
-			await elementHandle.screenshot({ path: filePath, type: ext as any });
-		} else {
-			const page = await BrowserManager.getPage();
-			await page.screenshot({ path: filePath, type: ext as any, fullPage: options.input.fullPage ?? false });
-		}
-		return result([textPart(`Saved screenshot to ${filePath}`)]);
-	}
-}
-
-// Additional tools to match Playwright MCP coverage
 
 export interface CloseParams {}
 export class CloseTool implements vscode.LanguageModelTool<CloseParams> {
-	async prepareInvocation() {
-		return { invocationMessage: 'Close browser page', confirmationMessages: { title: 'Close browser', message: new vscode.MarkdownString('Close the current browser page and session.') } };
-	}
+	async prepareInvocation() { return prepared('Closing browser', { title: 'Close browser', message: 'Close the browser and end the session.' }); }
 	async invoke() {
 		await BrowserManager.dispose();
-		return result([textPart('Browser closed')]);
-	}
-}
-
-export interface ConsoleParams { onlyErrors?: boolean }
-export class ConsoleMessagesTool implements vscode.LanguageModelTool<ConsoleParams> {
-	async prepareInvocation(options: vscode.LanguageModelToolInvocationPrepareOptions<ConsoleParams>) {
-		return { invocationMessage: 'Get console messages', confirmationMessages: { title: 'Console messages', message: new vscode.MarkdownString(options.input.onlyErrors ? 'Only errors' : 'All messages') } };
-	}
-	async invoke(options: vscode.LanguageModelToolInvocationOptions<ConsoleParams>) {
-		await BrowserManager.getPage();
-		const items = BrowserManager.getConsoleMessages(options.input.onlyErrors);
-		return result([textPart(JSON.stringify(items, null, 2))]);
-	}
-}
-
-export interface DragParams { startElement: string; startRef: string; endElement: string; endRef: string; }
-export class DragTool implements vscode.LanguageModelTool<DragParams> {
-	async prepareInvocation(options: vscode.LanguageModelToolInvocationPrepareOptions<DragParams>) {
-		return {
-			invocationMessage: `Drag ${options.input.startElement} to ${options.input.endElement}`,
-			confirmationMessages: {
-				title: 'Drag and drop',
-				message: new vscode.MarkdownString(`From: ${options.input.startElement} (${options.input.startRef})\nTo: ${options.input.endElement} (${options.input.endRef})`)
-			}
-		};
-	}
-	async invoke(options: vscode.LanguageModelToolInvocationOptions<DragParams>) {
-		const startHandle = BrowserManager.getElementByRef(options.input.startRef);
-		const endHandle = BrowserManager.getElementByRef(options.input.endRef);
-		
-		if (!startHandle) {
-			throw new Error(`Start element ref "${options.input.startRef}" not found. Take a snapshot first using explorer_snapshot to get element references.`);
-		}
-		if (!endHandle) {
-			throw new Error(`End element ref "${options.input.endRef}" not found. Take a snapshot first using explorer_snapshot to get element references.`);
-		}
-		
-		// Perform drag using bounding boxes
-		const page = await BrowserManager.getPage();
-		const startBox = await startHandle.boundingBox();
-		const endBox = await endHandle.boundingBox();
-		
-		if (!startBox || !endBox) {
-			throw new Error('Could not get bounding boxes for drag operation');
-		}
-		
-		// Drag from center of start to center of end
-		await page.mouse.move(startBox.x + startBox.width / 2, startBox.y + startBox.height / 2);
-		await page.mouse.down();
-		await page.mouse.move(endBox.x + endBox.width / 2, endBox.y + endBox.height / 2);
-		await page.mouse.up();
-		
-		return result([textPart(`Dragged ${options.input.startElement} to ${options.input.endElement}`)]);
-	}
-}
-
-export interface EvaluateParams { function: string; element?: string; ref?: string; }
-export class EvaluateTool implements vscode.LanguageModelTool<EvaluateParams> {
-	async prepareInvocation(options: vscode.LanguageModelToolInvocationPrepareOptions<EvaluateParams>) {
-		const context = options.input.element ? ` on ${options.input.element}` : ' in page context';
-		return {
-			invocationMessage: 'Evaluate JavaScript',
-			confirmationMessages: {
-				title: 'Evaluate JS',
-				message: new vscode.MarkdownString(`Function will run${context}`)
-			}
-		};
-	}
-	async invoke(options: vscode.LanguageModelToolInvocationOptions<EvaluateParams>) {
-		const fnText = options.input.function;
-		try {
-			if (options.input.ref) {
-				const elementHandle = BrowserManager.getElementByRef(options.input.ref);
-				if (!elementHandle) {
-					throw new Error(`Element ref "${options.input.ref}" not found. Take a snapshot first using explorer_snapshot to get element references.`);
-				}
-				const out = await elementHandle.evaluate(new Function('element', `return (${fnText})(element);`) as any);
-				return result([textPart(typeof out === 'string' ? out : JSON.stringify(out))]);
-			} else {
-				const page = await BrowserManager.getPage();
-				const out = await page.evaluate((new Function(`return (${fnText})()`)) as any);
-				return result([textPart(typeof out === 'string' ? out : JSON.stringify(out))]);
-			}
-		} catch (e: any) {
-			throw new Error(`Failed to evaluate function. Provide a valid function expression like '(el)=>el.textContent' or '()=>document.title'. Error: ${e?.message || e}`);
-		}
-	}
-}
-
-export interface FileUploadParams { selector?: string; paths?: string[] }
-export class FileUploadTool implements vscode.LanguageModelTool<FileUploadParams> {
-	async prepareInvocation(options: vscode.LanguageModelToolInvocationPrepareOptions<FileUploadParams>) {
-		return { invocationMessage: 'Upload files', confirmationMessages: { title: 'Upload files', message: new vscode.MarkdownString(`Files: ${(options.input.paths||[]).join(', ')}`) } };
-	}
-	async invoke(options: vscode.LanguageModelToolInvocationOptions<FileUploadParams>) {
-		const page = await BrowserManager.getPage();
-		const files = options.input.paths || [];
-		if (options.input.selector) {
-			const input = page.locator(options.input.selector).first();
-			await input.setInputFiles(files);
-		} else {
-			const [chooser] = await Promise.all([
-				page.waitForEvent('filechooser', { timeout: 5000 }),
-			]);
-			await chooser.setFiles(files);
-		}
-		return result([textPart(`Uploaded ${files.length} file(s)`) ]);
-	}
-}
-
-export interface HandleDialogParams { accept: boolean; promptText?: string }
-export class HandleDialogTool implements vscode.LanguageModelTool<HandleDialogParams> {
-	async prepareInvocation(options: vscode.LanguageModelToolInvocationPrepareOptions<HandleDialogParams>) {
-		return { invocationMessage: 'Handle dialog', confirmationMessages: { title: 'Dialog', message: new vscode.MarkdownString(options.input.accept ? 'Accept' : 'Dismiss') } };
-	}
-	async invoke(options: vscode.LanguageModelToolInvocationOptions<HandleDialogParams>) {
-		await BrowserManager.getPage();
-		// Check if a dialog was already auto-handled
-		const lastDialog = BrowserManager.getLastDialogInfo();
-		if (lastDialog && lastDialog.handled) {
-			const info = BrowserManager.pickDialogInfo();
-			return result([textPart(`Dialog already auto-handled (${info?.response}). Type: ${info?.type}, Message: "${info?.message}"`)]);
-		}
-		// Pre-configure for the next dialog
-		BrowserManager.setNextDialogAction(options.input.accept, options.input.promptText);
-		return result([textPart(`Dialog handler configured: will ${options.input.accept ? 'accept' : 'dismiss'} the next dialog.`)]);
-	}
-}
-
-export interface NavigateBackParams {}
-export class NavigateBackTool implements vscode.LanguageModelTool<NavigateBackParams> {
-	async prepareInvocation() { return { invocationMessage: 'Go back', confirmationMessages: { title: 'Navigate back', message: new vscode.MarkdownString('Go back to previous page') } }; }
-	async invoke() { const page = await BrowserManager.getPage(); await page.goBack(); return result([textPart('Navigated back')]); }
-}
-
-export interface NetworkRequestsParams {}
-export class NetworkRequestsTool implements vscode.LanguageModelTool<NetworkRequestsParams> {
-	async prepareInvocation() { return { invocationMessage: 'Get network requests', confirmationMessages: { title: 'Network', message: new vscode.MarkdownString('Return requests since load') } }; }
-	async invoke() { await BrowserManager.getPage(); const items = BrowserManager.getNetworkRequests(); return result([textPart(JSON.stringify(items, null, 2))]); }
-}
-
-export interface PressKeyParams { key: string }
-export class PressKeyTool implements vscode.LanguageModelTool<PressKeyParams> {
-	async prepareInvocation(options: vscode.LanguageModelToolInvocationPrepareOptions<PressKeyParams>) { return { invocationMessage: 'Press key', confirmationMessages: { title: 'Press key', message: new vscode.MarkdownString(options.input.key) } }; }
-	async invoke(options: vscode.LanguageModelToolInvocationOptions<PressKeyParams>) { const page = await BrowserManager.getPage(); await page.keyboard.press(options.input.key); return result([textPart('Pressed key')]); }
-}
-
-export interface SnapshotParams {}
-export class SnapshotTool implements vscode.LanguageModelTool<SnapshotParams> {
-	async prepareInvocation() {
-		return {
-			invocationMessage: 'Get accessibility snapshot',
-			confirmationMessages: {
-				title: 'Accessibility snapshot',
-				message: new vscode.MarkdownString('Capture page accessibility tree with element references')
-			}
-		};
-	}
-
-	async invoke() {
-		const page = await BrowserManager.getPage();
-		
-		// Clear previous refs before taking new snapshot
-		BrowserManager.clearElementRefs();
-		
-		// Use ariaSnapshot() which is available in modern Playwright
-		const ariaTree = await page.locator('body').ariaSnapshot();
-		
-		// Register interactive elements and inject refs into the aria tree
-		const interactiveSelector = 'a, button, input, textarea, select, [role="button"], [role="link"], [role="textbox"], [role="checkbox"], [role="radio"], [role="combobox"], [role="menuitem"], [role="tab"], [role="switch"], [role="slider"], [role="option"]';
-		const handles = await page.locator(interactiveSelector).elementHandles();
-		
-		// Build a map of element descriptions to ref IDs
-		const refMap: { match: string; ref: string }[] = [];
-		for (const handle of handles) {
-			try {
-				const refId = BrowserManager.registerElement(handle);
-				// Get identifying info for matching into the aria tree
-				const info = await handle.evaluate((el: Element) => {
-					const tag = el.tagName.toLowerCase();
-					const role = el.getAttribute('role') || '';
-					const ariaLabel = el.getAttribute('aria-label') || '';
-					const text = (el.textContent || '').trim().substring(0, 60);
-					const type = el.getAttribute('type') || '';
-					const name = el.getAttribute('name') || '';
-					const id = el.getAttribute('id') || '';
-					const placeholder = el.getAttribute('placeholder') || '';
-					return { tag, role, ariaLabel, text, type, name, id, placeholder };
-				});
-				refMap.push({ match: JSON.stringify(info), ref: refId });
-			} catch { /* skip detached elements */ }
-		}
-		
-		// Build output with refs annotated into the aria tree lines
-		const lines = ariaTree.split('\n');
-		const annotatedLines: string[] = [];
-		const usedRefs = new Set<string>();
-		
-		for (const line of lines) {
-			let annotatedLine = line;
-			// Try to match refs to aria tree lines by looking for quoted names
-			const nameMatch = line.match(/- (\w+) "([^"]+)"/);
-			if (nameMatch) {
-				const [, ariaRole, ariaName] = nameMatch;
-				// Find a matching ref
-				for (const { match, ref } of refMap) {
-					if (usedRefs.has(ref)) continue;
-					const info = JSON.parse(match);
-					const textMatch = info.text && ariaName && (
-						info.text.includes(ariaName) || ariaName.includes(info.text)
-					);
-					const labelMatch = info.ariaLabel && ariaName && (
-						info.ariaLabel.includes(ariaName) || ariaName.includes(info.ariaLabel)
-					);
-					if (textMatch || labelMatch) {
-						annotatedLine = line.replace(/("(?:[^"]*)")/, `$1 [ref=${ref}]`);
-						usedRefs.add(ref);
-						break;
-					}
-				}
-			}
-			// Also match unnamed interactive elements (e.g. "- textbox" without a quoted name)
-			const unnamedMatch = line.match(/^(\s*- )(textbox|button|checkbox|radio|combobox|searchbox|link|slider|switch|tab|menuitem)(\s|$)/);
-			if (unnamedMatch && !annotatedLine.includes('[ref=')) {
-				const [, prefix, ariaRole] = unnamedMatch;
-				for (const { match, ref } of refMap) {
-					if (usedRefs.has(ref)) continue;
-					const info = JSON.parse(match);
-					const roleMatches = info.role === ariaRole || 
-						(ariaRole === 'textbox' && (info.tag === 'input' || info.tag === 'textarea')) ||
-						(ariaRole === 'button' && info.tag === 'button') ||
-						(ariaRole === 'link' && info.tag === 'a') ||
-						(ariaRole === 'combobox' && info.tag === 'select') ||
-						(ariaRole === 'checkbox' && info.type === 'checkbox') ||
-						(ariaRole === 'radio' && info.type === 'radio');
-					if (roleMatches) {
-						annotatedLine = annotatedLine.replace(ariaRole, `${ariaRole} [ref=${ref}]`);
-						usedRefs.add(ref);
-						break;
-					}
-				}
-			}
-			annotatedLines.push(annotatedLine);
-		}
-		
-		const output: string[] = [];
-		output.push(`- Page URL: ${page.url()}`);
-		output.push(`- Page Title: ${await page.title()}`);
-		output.push('- Page Snapshot:');
-		output.push('```yaml');
-		output.push(...annotatedLines);
-		output.push('```');
-		
-		// Append ref summary for unmatched elements
-		const unmatchedRefs = refMap.filter(r => !usedRefs.has(r.ref));
-		if (unmatchedRefs.length > 0) {
-			output.push('');
-			output.push('Additional interactive elements:');
-			for (const { match, ref } of unmatchedRefs.slice(0, 20)) {
-				const info = JSON.parse(match);
-				const desc = info.ariaLabel || info.text || info.placeholder || `${info.tag}${info.type ? `[type=${info.type}]` : ''}${info.id ? `#${info.id}` : ''}`;
-				output.push(`  [ref=${ref}] ${desc}`);
-			}
-		}
-		
-		return result([textPart(output.join('\n'))]);
-	}
-}
-
-export interface TabsParams { action: 'list'|'new'|'close'|'select'; index?: number }
-export class TabsTool implements vscode.LanguageModelTool<TabsParams> {
-	async prepareInvocation(options: vscode.LanguageModelToolInvocationPrepareOptions<TabsParams>) { return { invocationMessage: 'Manage tabs', confirmationMessages: { title: 'Tabs', message: new vscode.MarkdownString(`Action: ${options.input.action}${options.input.index?` index: ${options.input.index}`:''}`) } }; }
-	async invoke(options: vscode.LanguageModelToolInvocationOptions<TabsParams>) {
-		const page = await BrowserManager.getPage();
-		const ctx = page.context();
-		if (options.input.action === 'list') {
-			const tabs = await BrowserManager.listTabs();
-			return result([textPart(JSON.stringify(tabs, null, 2))]);
-		}
-		if (options.input.action === 'new') {
-			await BrowserManager.newTab();
-			return result([textPart('Opened new tab')]);
-		}
-		if (options.input.action === 'select') {
-			if (!options.input.index) throw new Error('Provide index to select');
-			await BrowserManager.selectTab(options.input.index);
-			return result([textPart(`Selected tab ${options.input.index}`)]);
-		}
-		if (options.input.action === 'close') {
-			if (options.input.index) {
-				const pages = ctx.pages();
-				const i = Math.max(0, Math.min(options.input.index - 1, pages.length - 1));
-				await pages[i].close();
-			} else {
-				await (await BrowserManager.getPage()).close();
-			}
-			return result([textPart('Closed tab')]);
-		}
-		return result([textPart('No-op')]);
+		return textResult('Browser closed');
 	}
 }
 
 export interface InstallBrowserParams {}
 export class InstallBrowserTool implements vscode.LanguageModelTool<InstallBrowserParams> {
-	async prepareInvocation() { return { invocationMessage: 'Install browser (no-op)', confirmationMessages: { title: 'Install browser', message: new vscode.MarkdownString('This extension uses your system Chrome or Edge; installation is not required.') } }; }
-	async invoke() { return result([textPart('No installation performed. Set WEBEXPLORER_BROWSER=chrome|msedge if needed.')]); }
-}
-
-// ============================================================================
-// HELIUM-STYLE TOOLS: Text-based and relative positioning element interaction
-// ============================================================================
-
-/**
- * explorer_find - Find elements by visible text, relative position, or selector
- * Similar to Helium's approach in Python for web automation
- */
-export interface FindParams {
-	text?: string;           // Visible text to search for
-	selector?: string;       // CSS selector, xpath=..., link=..., text=...
-	near?: string;           // Find element near this text (any direction)
-	toLeftOf?: string;       // Find element to the left of this text
-	toRightOf?: string;      // Find element to the right of this text
-	above?: string;          // Find element above this text
-	below?: string;          // Find element below this text
-	index?: number;          // If multiple matches, select by index (0-based)
-}
-
-export class FindTool implements vscode.LanguageModelTool<FindParams> {
-	async prepareInvocation(options: vscode.LanguageModelToolInvocationPrepareOptions<FindParams>) {
-		const { text, selector, near, toLeftOf, toRightOf, above, below } = options.input;
-		let desc = '';
-		if (text) desc = `text="${text}"`;
-		else if (selector) desc = `selector="${selector}"`;
-		if (near) desc += ` near "${near}"`;
-		if (toLeftOf) desc += ` to left of "${toLeftOf}"`;
-		if (toRightOf) desc += ` to right of "${toRightOf}"`;
-		if (above) desc += ` above "${above}"`;
-		if (below) desc += ` below "${below}"`;
-		
-		return {
-			invocationMessage: `Finding element: ${desc}`,
-			confirmationMessages: {
-				title: 'Find element',
-				message: new vscode.MarkdownString(`Search for: ${desc}`)
-			}
-		};
-	}
-
-	async invoke(options: vscode.LanguageModelToolInvocationOptions<FindParams>) {
-		const page = await BrowserManager.getPage();
-		const { text, selector, near, toLeftOf, toRightOf, above, below, index } = options.input;
-
+	async prepareInvocation() { return prepared('Checking browser availability'); }
+	async invoke() {
+		const s = getBrowserSettings();
 		try {
-			let elements: any[] = [];
-			
-			// Step 1: Find candidate elements
-			if (selector) {
-				// Use provided selector
-				const locator = getLocator(page, selector);
-				const count = await locator.count();
-				for (let i = 0; i < count; i++) {
-					elements.push(await locator.nth(i).elementHandle());
-				}
-			} else if (text) {
-				// Find by visible text
-				const locator = page.getByText(text, { exact: false });
-				const count = await locator.count();
-				for (let i = 0; i < count; i++) {
-					elements.push(await locator.nth(i).elementHandle());
-				}
-			} else {
-				// Find all interactive elements if no text/selector specified
-				const interactiveSelector = 'input, textarea, button, a, select, [role="button"], [role="link"], [role="textbox"], [onclick]';
-				const locator = page.locator(interactiveSelector);
-				const count = await locator.count();
-				for (let i = 0; i < Math.min(count, 100); i++) { // Limit to 100
-					elements.push(await locator.nth(i).elementHandle());
-				}
-			}
-
-			// Step 2: Filter by relative position if specified
-			if (elements.length > 0 && (near || toLeftOf || toRightOf || above || below)) {
-				const referenceText = near || toLeftOf || toRightOf || above || below;
-				const refLocator = page.getByText(referenceText!, { exact: false });
-				const refCount = await refLocator.count();
-				
-				if (refCount === 0) {
-					return result([textPart(`Reference text "${referenceText}" not found on page.`)]);
-				}
-				
-				const refElement = await refLocator.first().elementHandle();
-				const refBox = await refElement?.boundingBox();
-				
-				if (!refBox) {
-					return result([textPart(`Could not get position of reference element.`)]);
-				}
-
-				// Filter elements based on relative position
-				const filteredElements: any[] = [];
-				for (const el of elements) {
-					const box = await el.boundingBox();
-					if (!box) continue;
-					
-					const elCenterX = box.x + box.width / 2;
-					const elCenterY = box.y + box.height / 2;
-					const refCenterX = refBox.x + refBox.width / 2;
-					const refCenterY = refBox.y + refBox.height / 2;
-					
-					let matches = false;
-					
-					if (near) {
-						// Within 200px in any direction
-						const distance = Math.sqrt(Math.pow(elCenterX - refCenterX, 2) + Math.pow(elCenterY - refCenterY, 2));
-						matches = distance < 200;
-					} else if (toLeftOf) {
-						// Element is to the left of reference
-						matches = elCenterX < refBox.x && Math.abs(elCenterY - refCenterY) < 50;
-					} else if (toRightOf) {
-						// Element is to the right of reference
-						matches = elCenterX > refBox.x + refBox.width && Math.abs(elCenterY - refCenterY) < 50;
-					} else if (above) {
-						// Element is above reference
-						matches = elCenterY < refBox.y && Math.abs(elCenterX - refCenterX) < 100;
-					} else if (below) {
-						// Element is below reference
-						matches = elCenterY > refBox.y + refBox.height && Math.abs(elCenterX - refCenterX) < 100;
-					}
-					
-					if (matches) {
-						filteredElements.push(el);
-					}
-				}
-				elements = filteredElements;
-			}
-
-			if (elements.length === 0) {
-				return result([textPart('No elements found matching the criteria.')]);
-			}
-
-			// Step 3: Select element by index or return info about matches
-			const selectedIndex = index ?? 0;
-			if (selectedIndex >= elements.length) {
-				return result([textPart(`Only ${elements.length} elements found, but index ${selectedIndex} requested.`)]);
-			}
-
-			const selectedElement = elements[selectedIndex];
-			
-			// Register the element for later interaction
-			const refId = BrowserManager.registerElement(selectedElement);
-			
-			// Get element info for display
-			const box = await selectedElement.boundingBox();
-			const tagName = await selectedElement.evaluate((el: Element) => el.tagName.toLowerCase());
-			const id = await selectedElement.getAttribute('id');
-			const className = await selectedElement.getAttribute('class');
-			const textContent = await selectedElement.evaluate((el: Element) => (el.textContent || '').trim().substring(0, 50));
-			const inputType = await selectedElement.getAttribute('type');
-			const placeholder = await selectedElement.getAttribute('placeholder');
-			
-			let info = `Found ${elements.length} element(s). Selected element [ref=${refId}]:\n`;
-			info += `  Tag: <${tagName}${inputType ? ` type="${inputType}"` : ''}>\n`;
-			if (id) info += `  ID: ${id}\n`;
-			if (className) info += `  Class: ${className.substring(0, 50)}${className.length > 50 ? '...' : ''}\n`;
-			if (placeholder) info += `  Placeholder: ${placeholder}\n`;
-			if (textContent) info += `  Text: "${textContent}${textContent.length >= 50 ? '...' : ''}"\n`;
-			if (box) info += `  Position: (${Math.round(box.x)}, ${Math.round(box.y)}) Size: ${Math.round(box.width)}x${Math.round(box.height)}\n`;
-			info += `\nUse explorer_interact with ref="${refId}" to interact with this element.`;
-			
-			return result([textPart(info)]);
+			const page = await BrowserManager.getPage();
+			const version = page.context().browser()?.version() ?? 'persistent context';
+			return textResult(`Browser is available (channel: ${s.channel}, version: ${version}). No installation needed.`);
 		} catch (error: any) {
-			return result([textPart(`Error finding element: ${error.message}`)]);
+			throw new ToolError('NO_BROWSER', `Could not launch browser channel "${s.channel}": ${error.message}`,
+				'Install Google Chrome or Microsoft Edge, or set webcure.browser.channel (chrome | msedge | chromium). For chromium run: npx playwright install chromium');
 		}
 	}
 }
 
-/**
- * explorer_interact - Interact with elements found by explorer_find or by direct selector/text
- * Supports click, type, hover, clear, select, and other common actions
- */
-export interface InteractParams {
-	ref?: string;            // Element reference from explorer_find
-	text?: string;           // Find by visible text (alternative to ref)
-	selector?: string;       // Find by selector (alternative to ref)
-	action: 'click' | 'type' | 'hover' | 'clear' | 'select' | 'focus' | 'check' | 'uncheck' | 'press';
-	value?: string;          // Value for type/select/press actions
-	// Relative positioning (same as FindParams)
-	toLeftOf?: string;
-	toRightOf?: string;
-	above?: string;
-	below?: string;
+// ---------------------------------------------------------------------------
+// Element actions
+// ---------------------------------------------------------------------------
+
+export interface ClickParams extends TargetInput {
+	button?: 'left' | 'right' | 'middle';
+	double?: boolean;
+	modifiers?: ('Alt' | 'Control' | 'Meta' | 'Shift' | 'ControlOrMeta')[];
+	force?: boolean;
+	waitAfter?: WaitAfter;
+}
+export class ClickTool implements vscode.LanguageModelTool<ClickParams> {
+	async prepareInvocation(options: Prep<ClickParams>) {
+		const t = targetLabel(options.input);
+		return prepared(`Click ${t}`, { title: 'Click element', message: `Click: ${t}` });
+	}
+	async invoke(options: Opts<ClickParams>) {
+		const page = await BrowserManager.getPage();
+		const { button = 'left', double, modifiers, force, timeout = 10000 } = options.input;
+		const loc = await locate(page, options.input, { timeout: Math.min(timeout, 10000) });
+		const { dialogNote } = await withDialogCapture(() => double
+			? loc.dblclick({ button, modifiers, force, timeout })
+			: loc.click({ button, modifiers, force, timeout }));
+		await waitAfter(page, options.input.waitAfter);
+		return textResult(`${double ? 'Double-clicked' : button === 'right' ? 'Right-clicked' : 'Clicked'} ${targetLabel(options.input)}${dialogNote}`);
+	}
 }
 
-export class InteractTool implements vscode.LanguageModelTool<InteractParams> {
-	async prepareInvocation(options: vscode.LanguageModelToolInvocationPrepareOptions<InteractParams>) {
-		const { ref, text, selector, action, value, toLeftOf, toRightOf, above, below } = options.input;
-		let target = ref ? `ref=${ref}` : (text ? `text="${text}"` : `selector="${selector}"`);
-		if (toLeftOf) target += ` to left of "${toLeftOf}"`;
-		if (toRightOf) target += ` to right of "${toRightOf}"`;
-		if (above) target += ` above "${above}"`;
-		if (below) target += ` below "${below}"`;
-		
-		return {
-			invocationMessage: `${action} on ${target}${value ? ` with value "${value}"` : ''}`,
-			confirmationMessages: {
-				title: `Interact: ${action}`,
-				message: new vscode.MarkdownString(`**Action:** ${action}\n**Target:** ${target}${value ? `\n**Value:** ${value}` : ''}`)
-			}
-		};
-	}
-
-	async invoke(options: vscode.LanguageModelToolInvocationOptions<InteractParams>) {
+export interface HoverParams extends TargetInput {}
+export class HoverTool implements vscode.LanguageModelTool<HoverParams> {
+	async prepareInvocation(options: Prep<HoverParams>) { return prepared(`Hover ${targetLabel(options.input)}`); }
+	async invoke(options: Opts<HoverParams>) {
 		const page = await BrowserManager.getPage();
-		const { ref, text, selector, action, value, toLeftOf, toRightOf, above, below } = options.input;
+		const loc = await locate(page, options.input);
+		await loc.hover({ timeout: options.input.timeout ?? 10000 });
+		return textResult(`Hovered ${targetLabel(options.input)}`);
+	}
+}
 
-		try {
-			let element: any = null;
-
-			// Get element by ref, text, or selector
-			if (ref) {
-				element = BrowserManager.getElementByRef(ref);
-				if (!element) {
-					return result([textPart(`Element with ref="${ref}" not found. Use explorer_find or explorer_snapshot first.`)]);
-				}
-			} else if (text || selector) {
-				// Find element directly
-				let locator: any;
-				if (text) {
-					locator = page.getByText(text, { exact: false });
-				} else {
-					locator = getLocator(page, selector!);
-				}
-				
-				// Apply relative positioning if specified
-				if (toLeftOf || toRightOf || above || below) {
-					const referenceText = toLeftOf || toRightOf || above || below;
-					const refLocator = page.getByText(referenceText!, { exact: false });
-					const refElement = await refLocator.first().elementHandle();
-					const refBox = await refElement?.boundingBox();
-					
-					if (!refBox) {
-						return result([textPart(`Reference element "${referenceText}" not found.`)]);
-					}
-					
-					// Find all candidates and filter by position
-					const count = await locator.count();
-					for (let i = 0; i < count; i++) {
-						const el = await locator.nth(i).elementHandle();
-						const box = await el?.boundingBox();
-						if (!box) continue;
-						
-						const elCenterX = box.x + box.width / 2;
-						const elCenterY = box.y + box.height / 2;
-						const refCenterX = refBox.x + refBox.width / 2;
-						const refCenterY = refBox.y + refBox.height / 2;
-						
-						let matches = false;
-						if (toLeftOf) matches = elCenterX < refBox.x && Math.abs(elCenterY - refCenterY) < 50;
-						else if (toRightOf) matches = elCenterX > refBox.x + refBox.width && Math.abs(elCenterY - refCenterY) < 50;
-						else if (above) matches = elCenterY < refBox.y && Math.abs(elCenterX - refCenterX) < 100;
-						else if (below) matches = elCenterY > refBox.y + refBox.height && Math.abs(elCenterX - refCenterX) < 100;
-						
-						if (matches) {
-							element = el;
-							break;
-						}
-					}
-					
-					if (!element) {
-						return result([textPart(`No element found matching position criteria.`)]);
-					}
-				} else {
-					element = await locator.first().elementHandle();
-				}
-				
-				if (!element) {
-					return result([textPart(`Element not found.`)]);
-				}
-			} else {
-				return result([textPart('Provide ref, text, or selector to identify the element.')]);
-			}
-
-			// Perform the action
-			switch (action) {
-				case 'click':
-					await element.click();
-					return result([textPart('Clicked on element.')]);
-					
-				case 'type':
-					if (!value) return result([textPart('Provide value to type.')]);
-					await element.fill(value);
-					return result([textPart(`Typed "${value}" into element.`)]);
-					
-				case 'hover':
-					await element.hover();
-					return result([textPart('Hovered over element.')]);
-					
-				case 'clear':
-					await element.fill('');
-					return result([textPart('Cleared element.')]);
-					
-				case 'select':
-					if (!value) return result([textPart('Provide value to select.')]);
-					await element.selectOption(value);
-					return result([textPart(`Selected option "${value}".`)]);
-					
-				case 'focus':
-					await element.focus();
-					return result([textPart('Focused on element.')]);
-					
-				case 'check':
-					await element.check();
-					return result([textPart('Checked the checkbox/radio.')]);
-					
-				case 'uncheck':
-					await element.uncheck();
-					return result([textPart('Unchecked the checkbox.')]);
-					
-				case 'press':
-					if (!value) return result([textPart('Provide key to press (e.g., "Enter", "Tab").')]);
-					await element.press(value);
-					return result([textPart(`Pressed "${value}" key.`)]);
-					
-				default:
-					return result([textPart(`Unknown action: ${action}`)]);
-			}
-		} catch (error: any) {
-			return result([textPart(`Error: ${error.message}`)]);
+export interface TypeParams extends TargetInput {
+	value: string;
+	submit?: boolean;
+	slowly?: boolean;
+	append?: boolean;
+	waitAfter?: WaitAfter;
+}
+export class TypeTool implements vscode.LanguageModelTool<TypeParams> {
+	async prepareInvocation(options: Prep<TypeParams>) {
+		const t = targetLabel(options.input);
+		return prepared(`Type into ${t}`, { title: 'Type text', message: `Type into: ${t}` });
+	}
+	async invoke(options: Opts<TypeParams>) {
+		const page = await BrowserManager.getPage();
+		const { value, submit, slowly, append, timeout = 10000 } = options.input;
+		if (value === undefined || value === null) throw new ToolError('INVALID_ARGS', 'value (the text to type) is required.', '`text` targets an element by its visible text; put the text to type in `value`.');
+		const loc = await locate(page, options.input);
+		const str = String(value);
+		if (slowly || append) {
+			if (!append) await loc.fill('', { timeout });
+			else await loc.focus({ timeout });
+			await loc.pressSequentially(str, { delay: slowly ? 50 : 0, timeout: Math.max(timeout, str.length * 100) });
+		} else {
+			await loc.fill(str, { timeout });
 		}
+		let dialogNote = '';
+		if (submit) dialogNote = (await withDialogCapture(() => loc.press('Enter', { timeout }))).dialogNote;
+		await waitAfter(page, options.input.waitAfter);
+		return textResult(`Typed ${str.length} character(s) into ${targetLabel(options.input)}${submit ? ' and pressed Enter' : ''}${dialogNote}`);
 	}
 }
 
-// ============================================================================
-// SCRAPING TOOLS: Specialized tools for extracting navigation maps and page content
-// ============================================================================
-
-/**
- * explorer_scrape_menu - Extract hierarchical menu/navigation structure from the page
- * Designed for MUI-based sidebars and similar navigation patterns
- */
-export interface ScrapeMenuParams {
-	menuSelector?: string;      // CSS selector for menu items (default: [class*="MenuItem_level3Text"])
-	containerSelector?: string; // CSS selector for the menu container (default: nav, [role="navigation"], .sidebar)
-	expanderSelector?: string;  // CSS selector for expand/collapse buttons
-	expandTimeout?: number;     // Timeout in ms for menu expansion (default: 2000)
-	maxDepth?: number;          // Maximum depth to traverse (default: 5)
-	includeUrls?: boolean;      // Whether to extract URLs/hrefs (default: true)
-	outputPath?: string;        // Optional file path to save JSON output
-}
-
-export class ScrapeMenuTool implements vscode.LanguageModelTool<ScrapeMenuParams> {
-	async prepareInvocation(options: vscode.LanguageModelToolInvocationPrepareOptions<ScrapeMenuParams>) {
-		const selector = options.input.menuSelector || '[class*="MenuItem_level3Text"]';
-		return {
-			invocationMessage: `Scraping menu structure using selector: ${selector}`,
-			confirmationMessages: {
-				title: 'Scrape Menu',
-				message: new vscode.MarkdownString(`Extract navigation menu structure.\n\n**Selector:** \`${selector}\`\n**Max Depth:** ${options.input.maxDepth || 5}`)
-			}
-		};
+export interface TypeFromFileParams extends TargetInput { filePath: string; submit?: boolean; }
+export class TypeFromFileTool implements vscode.LanguageModelTool<TypeFromFileParams> {
+	async prepareInvocation(options: Prep<TypeFromFileParams>) {
+		const t = targetLabel(options.input);
+		return prepared(`Type file content into ${t}`, { title: 'Type text from file', message: `**Target:** ${t}\n\n**File:** ${options.input.filePath}` });
 	}
-
-	async invoke(options: vscode.LanguageModelToolInvocationOptions<ScrapeMenuParams>) {
+	async invoke(options: Opts<TypeFromFileParams>) {
 		const page = await BrowserManager.getPage();
-		const {
-			menuSelector = '[class*="MenuItem_level3Text"]',
-			containerSelector = 'nav, [role="navigation"], .sidebar, [class*="sidebar"], [class*="Sidebar"], aside, [data-testid*="menu"], [class*="Drawer"], body',
-			expanderSelector = '[class*="expand"], [class*="chevron"], [aria-expanded], .MuiCollapse-root, [class*="arrow"]',
-			expandTimeout = 2000,
-			maxDepth = 5,
-			includeUrls = true
-		} = options.input;
+		const { filePath, submit } = options.input;
+		if (!filePath) throw new ToolError('INVALID_ARGS', 'filePath is required.');
+		const full = resolveUserPath(filePath);
+		if (!fs.existsSync(full)) throw new ToolError('NOT_FOUND', `File not found: ${full}`);
+		const content = fs.readFileSync(full, 'utf8');
+		if (content.length === 0) return textResult(`File is empty: ${full}`);
+		const loc = await locate(page, options.input);
+		// fill() keeps newlines intact (type() would turn them into Enter key presses).
+		await loc.fill(content, { timeout: options.input.timeout ?? 10000 });
+		if (submit) await loc.press('Enter');
+		return textResult(`Typed ${content.length} characters from ${full} into ${targetLabel(options.input)}`);
+	}
+}
 
-		try {
-			// Inject the menu scraping script
-			const menuData = await page.evaluate(async ({ menuSelector, containerSelector, expanderSelector, expandTimeout, maxDepth, includeUrls }: any) => {
-				const errors: Array<{item: string, error: string, path: string}> = [];
-				
-				// Helper: sleep
-				const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
-
-				// Strategy 1: DOM-based hierarchy (ul/li nesting) - works for traditional HTML menus
-				const scrapeByDOMStructure = (container: Element): any[] => {
-					const result: any[] = [];
-					
-					// Find top-level list items or menu sections
-					const topLevelLists = container.querySelectorAll(':scope > ul, :scope > ol, :scope > div > ul, :scope > div > ol');
-					
-					if (topLevelLists.length > 0) {
-						// Traditional nested list structure
-						for (const list of Array.from(topLevelLists)) {
-							const items = scrapeList(list as Element, 0);
-							result.push(...items);
-						}
-					} else {
-						// Try finding links grouped by headers
-						const sections = findSectionsByHeaders(container);
-						result.push(...sections);
-					}
-					
-					return result;
-				};
-				
-				// Recursively scrape nested ul/li structure
-				const scrapeList = (list: Element, depth: number): any[] => {
-					if (depth > maxDepth) return [];
-					const items: any[] = [];
-					
-					// Get direct child li elements
-					const listItems = list.querySelectorAll(':scope > li');
-					
-					for (const li of Array.from(listItems)) {
-						// Find the link or text for this item
-						const link = li.querySelector(':scope > a, :scope > span > a, :scope > div > a');
-						const textEl = link || li.querySelector(':scope > span, :scope > div') || li;
-						
-						// Get text - prefer direct text content, exclude nested items
-						let name = '';
-						if (link) {
-							name = link.textContent?.trim() || '';
-						} else {
-							// Get only direct text, not from nested lists
-							const clone = li.cloneNode(true) as Element;
-							const nestedLists = clone.querySelectorAll('ul, ol');
-							nestedLists.forEach(nl => nl.remove());
-							name = clone.textContent?.trim() || '';
-						}
-						
-						if (!name) continue;
-						
-						const item: any = {
-							name,
-							url: includeUrls && link ? (link as HTMLAnchorElement).getAttribute('href') || undefined : undefined,
-							children: []
-						};
-						
-						// Look for nested ul/ol
-						const nestedList = li.querySelector(':scope > ul, :scope > ol, :scope > div > ul, :scope > div > ol');
-						if (nestedList) {
-							item.children = scrapeList(nestedList as Element, depth + 1);
-						}
-						
-						items.push(item);
-					}
-					
-					return items;
-				};
-				
-				// Find sections by looking for header patterns (for sites without proper nesting)
-				const findSectionsByHeaders = (container: Element): any[] => {
-					const result: any[] = [];
-					
-					// Look for links that appear to be category headers (e.g., all caps, bold, larger)
-					const allLinks = container.querySelectorAll('a[href]');
-					const linkArray = Array.from(allLinks);
-					
-					// Group by parent container to detect hierarchy
-					const parentMap = new Map<Element, {header: Element | null, items: Element[]}>();
-					
-					for (const link of linkArray) {
-						// Find the nearest list container or section
-						const listParent = link.closest('ul, ol, div[class*="menu"], div[class*="nav"]');
-						if (!listParent) continue;
-						
-						if (!parentMap.has(listParent)) {
-							parentMap.set(listParent, { header: null, items: [] });
-						}
-						
-						const group = parentMap.get(listParent)!;
-						
-						// Check if this looks like a header (all caps, or class suggests it)
-						const text = link.textContent?.trim() || '';
-						const isHeader = /^[A-Z\s&]+$/.test(text) && text.length > 2 && text.length < 50;
-						
-						if (isHeader && !group.header) {
-							group.header = link;
-						} else {
-							group.items.push(link);
-						}
-					}
-					
-					// Convert groups to menu items
-					for (const [parent, group] of parentMap) {
-						if (group.header) {
-							const headerLink = group.header as HTMLAnchorElement;
-							const item: any = {
-								name: headerLink.textContent?.trim() || '',
-								url: includeUrls ? headerLink.getAttribute('href') || undefined : undefined,
-								children: group.items.map(link => ({
-									name: (link as HTMLAnchorElement).textContent?.trim() || '',
-									url: includeUrls ? (link as HTMLAnchorElement).getAttribute('href') || undefined : undefined,
-									children: []
-								})).filter(i => i.name)
-							};
-							if (item.name) result.push(item);
-						}
-					}
-					
-					return result;
-				};
-
-				// Strategy 2: Generic class-based hierarchy detection
-				// Works by analyzing the DOM to auto-detect level patterns
-				const scrapeByClassLevels = (container: Element, selector: string): any[] => {
-					const items = Array.from(container.querySelectorAll(selector)) as Element[];
-					if (items.length === 0) return [];
-					
-					const result: any[] = [];
-					const stack: { item: any; level: number }[] = [];
-					const processedTexts = new Set<string>();
-					
-					// ============================================
-					// STEP 1: Auto-detect the hierarchy pattern
-					// ============================================
-					
-					// Analyze all items to detect patterns
-					const classAnalysis = items.map(item => {
-						const className = (item as HTMLElement).className || '';
-						const classTokens = className.split(/\s+/).filter(c => c);
-						const computedStyle = window.getComputedStyle(item as HTMLElement);
-						const depth = getElementDepth(item, container);
-						const paddingLeft = parseFloat(computedStyle.paddingLeft) || 0;
-						const marginLeft = parseFloat(computedStyle.marginLeft) || 0;
-						const indent = paddingLeft + marginLeft;
-						const fontSize = parseFloat(computedStyle.fontSize) || 14;
-						
-						return {
-							element: item,
-							className,
-							classTokens,
-							depth,
-							indent,
-							fontSize,
-							text: item.textContent?.trim() || ''
-						};
-					});
-					
-					// Helper to get DOM depth relative to container
-					function getElementDepth(el: Element, container: Element): number {
-						let depth = 0;
-						let current = el.parentElement;
-						while (current && current !== container) {
-							depth++;
-							current = current.parentElement;
-						}
-						return depth;
-					}
-					
-					// ============================================
-					// STEP 2: Determine level detection method
-					// ============================================
-					
-					type LevelDetector = (item: Element, analysis: typeof classAnalysis[0]) => number;
-					let detectLevel: LevelDetector;
-					let detectionMethod = 'unknown';
-					let maxLevel = 2; // Default max depth
-					
-					// Method A: Explicit level classes (level0, level1, level-2, etc.)
-					const hasExplicitLevels = classAnalysis.some(a => 
-						a.classTokens.some(c => /^level[-_]?\d+$/i.test(c))
-					);
-					
-					// Method B: Saviynt-style pattern (MenuItem_level3Label, false, jss*)
-					const hasSaviyntPattern = classAnalysis.some(a => 
-						a.classTokens.some(c => c.includes('MenuItem_level')) ||
-						(a.classTokens.includes('false') && a.classTokens.some(c => /^jss\d+$/.test(c)))
-					);
-					
-					// Method C: Indentation-based (padding/margin varies by level)
-					const indentValues = [...new Set(classAnalysis.map(a => Math.round(a.indent / 10) * 10))].sort((a, b) => a - b);
-					const hasIndentLevels = indentValues.length >= 2 && indentValues[indentValues.length - 1] - indentValues[0] >= 15;
-					
-					// Method D: DOM depth-based (nested deeper = higher level)
-					const depthValues = [...new Set(classAnalysis.map(a => a.depth))].sort((a, b) => a - b);
-					const hasDepthLevels = depthValues.length >= 2;
-					
-					// Method E: Font size hierarchy (larger = parent)
-					const fontSizes = [...new Set(classAnalysis.map(a => Math.round(a.fontSize)))].sort((a, b) => b - a);
-					const hasFontHierarchy = fontSizes.length >= 2 && fontSizes[0] - fontSizes[fontSizes.length - 1] >= 2;
-					
-					// Method F: aria-level attribute
-					const hasAriaLevels = classAnalysis.some(a => 
-						a.element.hasAttribute('aria-level') || 
-						a.element.closest('[aria-level]') !== null
-					);
-					
-					// Choose the best detection method
-					if (hasAriaLevels) {
-						detectionMethod = 'aria-level';
-						detectLevel = (item, analysis) => {
-							const ariaLevel = item.getAttribute('aria-level') || 
-								item.closest('[aria-level]')?.getAttribute('aria-level');
-							return ariaLevel ? parseInt(ariaLevel, 10) - 1 : 0; // aria-level is 1-based
-						};
-					} else if (hasExplicitLevels) {
-						detectionMethod = 'explicit-class';
-						detectLevel = (item, analysis) => {
-							const levelClass = analysis.classTokens.find(c => /^level[-_]?\d+$/i.test(c));
-							if (levelClass) {
-								const match = levelClass.match(/\d+/);
-								return match ? parseInt(match[0], 10) : 0;
-							}
-							return 0;
-						};
-					} else if (hasSaviyntPattern) {
-						detectionMethod = 'saviynt-pattern';
-						detectLevel = (item, analysis) => {
-							const hasLabelClass = analysis.classTokens.some(c => c.includes('MenuItem_level') && c.includes('Label'));
-							const hasFalseClass = analysis.classTokens.includes('false');
-							const hasJssClass = analysis.classTokens.some(c => /^jss\d+$/.test(c));
-							
-							if (hasLabelClass) return 2;        // Leaf item
-							if (hasFalseClass) return 0;        // Top level
-							if (hasJssClass) return 1;          // Category
-							return 0;
-						};
-					} else if (hasIndentLevels) {
-						detectionMethod = 'indentation';
-						const indentStep = indentValues.length > 1 ? indentValues[1] - indentValues[0] : 20;
-						const baseIndent = indentValues[0];
-						maxLevel = Math.max(2, indentValues.length - 1);
-						detectLevel = (item, analysis) => {
-							return Math.min(maxLevel, Math.round((analysis.indent - baseIndent) / Math.max(indentStep, 10)));
-						};
-					} else if (hasDepthLevels) {
-						detectionMethod = 'dom-depth';
-						const baseDepth = depthValues[0];
-						maxLevel = Math.max(2, depthValues.length - 1);
-						detectLevel = (item, analysis) => {
-							return Math.min(maxLevel, analysis.depth - baseDepth);
-						};
-					} else if (hasFontHierarchy) {
-						detectionMethod = 'font-size';
-						detectLevel = (item, analysis) => {
-							const idx = fontSizes.indexOf(Math.round(analysis.fontSize));
-							return idx >= 0 ? idx : 0;
-						};
-					} else {
-						// Fallback: treat all as same level (flat list)
-						detectionMethod = 'flat';
-						detectLevel = () => 0;
-						maxLevel = 0;
-					}
-					
-					// ============================================
-					// STEP 3: Filter duplicate text nodes (MUI issue)
-					// ============================================
-					const filteredItems = classAnalysis.filter(analysis => {
-						const parent = analysis.element.parentElement;
-						// Skip if parent already contains the same text (nested text wrappers)
-						if (parent && parent.textContent?.trim() === analysis.text) {
-							// Check if parent is also in our list
-							const parentInList = classAnalysis.some(a => a.element === parent);
-							if (parentInList) return false;
-						}
-						return true;
-					});
-					
-					// ============================================
-					// STEP 4: Build hierarchy using detected levels
-					// ============================================
-					for (const analysis of filteredItems) {
-						const { element: item, text } = analysis;
-						if (!text) continue;
-						
-						// Skip duplicates
-						if (processedTexts.has(text)) continue;
-						processedTexts.add(text);
-						
-						const link = item.closest('a') || item.querySelector('a');
-						const level = detectLevel(item, analysis);
-						
-						const menuItem: any = {
-							name: text,
-							url: includeUrls && link ? (link as HTMLAnchorElement).getAttribute('href') || undefined : undefined,
-							children: []
-						};
-						
-						// Build hierarchy based on levels
-						while (stack.length > 0 && stack[stack.length - 1].level >= level) {
-							stack.pop();
-						}
-						
-						if (stack.length === 0) {
-							result.push(menuItem);
-						} else {
-							stack[stack.length - 1].item.children.push(menuItem);
-						}
-						
-						// Add to stack if it can have children
-						if (level < maxLevel) {
-							stack.push({ item: menuItem, level });
-						}
-					}
-					
-					// Add detection method to help with debugging
-					(result as any).__detectionMethod = detectionMethod;
-					
-					return result;
-				};
-
-				// Try to expand collapsed menus first
-				const expandMenus = async () => {
-					const expanders = document.querySelectorAll(expanderSelector);
-					for (const expander of Array.from(expanders)) {
-						const ariaExpanded = expander.getAttribute('aria-expanded');
-						if (ariaExpanded === 'false') {
-							try {
-								(expander as HTMLElement).click();
-								await sleep(300);
-							} catch (e) {
-								// Ignore click errors
-							}
-						}
-					}
-					await sleep(500);
-				};
-
-				// Expand menus first
-				await expandMenus();
-
-				// Find the menu container
-				let container = document.querySelector(containerSelector);
-				if (!container) {
-					const firstMenuItem = document.querySelector(menuSelector);
-					if (firstMenuItem) {
-						container = firstMenuItem.closest('nav, aside, [role="navigation"]') || 
-						            firstMenuItem.parentElement?.parentElement || document.body;
-					} else {
-						container = document.body;
-					}
-				}
-
-				// Determine which strategy to use
-				let hierarchy: any[] = [];
-				let strategyUsed = '';
-				let detectionMethod = '';
-				
-				// Check if custom selector was provided (not default)
-				const isCustomSelector = menuSelector !== '[class*="MenuItem_level3Text"]';
-				const muiItems = container?.querySelectorAll(menuSelector) || [];
-				
-				// Strategy selection:
-				// 1. If custom selector provided, use class-based detection (auto-detects pattern)
-				// 2. If items found with selector, use class-based detection
-				// 3. Otherwise, try DOM structure first, then fallback
-				
-				if (muiItems.length > 0) {
-					// Use intelligent class-based hierarchy detection
-					hierarchy = scrapeByClassLevels(container!, menuSelector);
-					detectionMethod = (hierarchy as any).__detectionMethod || 'auto';
-					delete (hierarchy as any).__detectionMethod;
-					strategyUsed = `class-levels (${detectionMethod})`;
-				} else {
-					// Use DOM structure for traditional HTML
-					hierarchy = scrapeByDOMStructure(container!);
-					strategyUsed = 'dom-structure';
-					detectionMethod = 'semantic-html';
-				}
-				
-				// If nothing found, try broader selectors
-				if (hierarchy.length === 0) {
-					const broadSelectors = [
-						'nav a, [role="navigation"] a',
-						'.sidebar a, aside a',
-						'[class*="menu"] a, [class*="Menu"] a',
-						'[class*="nav"] a, [class*="Nav"] a'
-					];
-					
-					for (const selector of broadSelectors) {
-						const broadItems = container?.querySelectorAll(selector);
-						if (broadItems && broadItems.length > 0) {
-							hierarchy = scrapeByClassLevels(container!, selector);
-							detectionMethod = (hierarchy as any).__detectionMethod || 'broad-search';
-							delete (hierarchy as any).__detectionMethod;
-							strategyUsed = `broad-search (${detectionMethod})`;
-							if (hierarchy.length > 0) break;
-						}
-					}
-				}
-
-				
-                // Deduplicate menu items to remove duplicates
-                const deduplicateHierarchy = (items: any[]): any[] => {
-                    const seen = new Set<string>();
-                    const deduplicated: any[] = [];
-                    
-                    for (const item of items) {
-                        // Create unique key based on name and url (or just name if no url)
-                        const key = item.url ? `${item.name}|${item.url}` : item.name;
-                        
-                        if (!seen.has(key)) {
-                            seen.add(key);
-                            // Recursively deduplicate children
-                            const deduplicatedItem = {
-                                ...item,
-                                children: item.children ? deduplicateHierarchy(item.children) : []
-                            };
-                            deduplicated.push(deduplicatedItem);
-                        }
-                    }
-                    
-                    return deduplicated;
-                };
-
-                // Apply deduplication to the hierarchy
-                hierarchy = deduplicateHierarchy(hierarchy);
-
-				// Count items
-				const countItems = (items: any[]): { total: number; leaves: number } => {
-					let total = 0;
-					let leaves = 0;
-					for (const item of items) {
-						total++;
-						if (item.children.length === 0) {
-							leaves++;
-						} else {
-							const sub = countItems(item.children);
-							total += sub.total;
-							leaves += sub.leaves;
-						}
-					}
-					return { total, leaves };
-				};
-				
-				const counts = countItems(hierarchy);
-
-				return {
-					menu: hierarchy,
-					stats: {
-						totalItems: counts.total,
-						categoryItems: counts.total - counts.leaves,
-						leafItems: counts.leaves,
-						containerFound: !!container,
-						strategyUsed,
-						menuSelector,
-						timestamp: new Date().toISOString()
-					},
-					errors
-				};
-			}, { menuSelector, containerSelector, expanderSelector, expandTimeout, maxDepth, includeUrls });
-
-			// Format output
-			const output = JSON.stringify(menuData, null, 2);
-			
-			// Summary
-			const stats = menuData.stats;
-			let summary = `## Menu Scraping Complete\n\n`;
-			summary += `- **Total Items:** ${stats.totalItems}\n`;
-			summary += `- **Categories:** ${stats.categoryItems}\n`;
-			summary += `- **Leaf Items:** ${stats.leafItems}\n`;
-			summary += `- **Container Found:** ${stats.containerFound}\n`;
-			summary += `- **Strategy Used:** ${stats.strategyUsed}\n\n`;
-			
-			if (menuData.errors && menuData.errors.length > 0) {
-				summary += `### Errors (${menuData.errors.length})\n`;
-				for (const err of menuData.errors) {
-					summary += `- ${err.item}: ${err.error}\n`;
-				}
-				summary += '\n';
+export interface PressKeyParams extends TargetInput { key: string; repeat?: number; }
+export class PressKeyTool implements vscode.LanguageModelTool<PressKeyParams> {
+	async prepareInvocation(options: Prep<PressKeyParams>) {
+		return prepared(`Press ${options.input.key}`, { title: 'Press key', message: options.input.key });
+	}
+	async invoke(options: Opts<PressKeyParams>) {
+		const page = await BrowserManager.getPage();
+		const { key, repeat = 1 } = options.input;
+		if (!key) throw new ToolError('INVALID_ARGS', 'key is required (e.g. Enter, Tab, Escape, ArrowDown, Control+A).');
+		const loc = hasTarget(pickTarget(options.input)) ? await locate(page, options.input) : undefined;
+		const { dialogNote } = await withDialogCapture(async () => {
+			for (let i = 0; i < Math.max(1, repeat); i++) {
+				if (loc) await loc.press(key); else await page.keyboard.press(key);
 			}
-			
-			summary += `### JSON Output\n\`\`\`json\n${output}\n\`\`\``;
-			
-			// Save to file if outputPath provided
-			if (options.input.outputPath) {
-				const fileUri = vscode.Uri.file(options.input.outputPath.trim());
-				await vscode.workspace.fs.writeFile(fileUri, Buffer.from(output, 'utf8'));
-				summary += `\n\n**Saved to:** ${options.input.outputPath}`;
-			}
-			
-			return result([textPart(summary)]);
-		} catch (error: any) {
-			return result([textPart(`Error scraping menu: ${error.message}`)]);
+		});
+		return textResult(`Pressed ${key}${repeat > 1 ? ` ×${repeat}` : ''}${loc ? ` on ${targetLabel(options.input)}` : ''}${dialogNote}`);
+	}
+}
+
+async function isNativeSelect(loc: Locator): Promise<boolean> {
+	return loc.evaluate((el: Element) => el.tagName === 'SELECT').catch(() => false);
+}
+
+/** Select options in a native <select> or a custom (ARIA / MUI) dropdown. */
+async function selectInDropdown(page: Page, loc: Locator, values: string[], timeout: number): Promise<string[]> {
+	if (await isNativeSelect(loc)) {
+		return loc.selectOption(values, { timeout });
+	}
+	const chosen: string[] = [];
+	for (const v of values) {
+		await loc.click({ timeout });
+		const option = page.getByRole('option', { name: v, exact: true })
+			.or(page.getByRole('option', { name: v }))
+			.or(page.getByRole('menuitem', { name: v }))
+			.or(page.locator('li, [role="listitem"]').filter({ hasText: v }));
+		await option.first().click({ timeout });
+		chosen.push(v);
+	}
+	return chosen;
+}
+
+export interface SelectParams extends TargetInput { values: string[] | string; }
+export class SelectTool implements vscode.LanguageModelTool<SelectParams> {
+	async prepareInvocation(options: Prep<SelectParams>) {
+		const t = targetLabel(options.input);
+		const values = ([] as string[]).concat(options.input.values ?? []);
+		return prepared(`Select ${values.join(', ')} in ${t}`, { title: 'Select option', message: `Select in: ${t}\n\nValues: ${values.join(', ')}` });
+	}
+	async invoke(options: Opts<SelectParams>) {
+		const page = await BrowserManager.getPage();
+		const values = ([] as string[]).concat(options.input.values ?? []).map(String);
+		if (values.length === 0) throw new ToolError('INVALID_ARGS', 'values is required (option values or labels).');
+		const loc = await locate(page, options.input);
+		const selected = await selectInDropdown(page, loc, values, options.input.timeout ?? 10000);
+		return textResult(`Selected ${selected.join(', ')} in ${targetLabel(options.input)}`);
+	}
+}
+
+export interface FieldSpec extends TargetInput {
+	name?: string;
+	type?: 'textbox' | 'checkbox' | 'radio' | 'combobox' | 'slider';
+	value: string | boolean | number;
+}
+/** Guess the field kind from the element so callers can omit `type`. */
+async function inferFieldType(loc: Locator, value: unknown): Promise<NonNullable<FieldSpec['type']>> {
+	const kind = await loc.evaluate((el: Element) => {
+		const role = el.getAttribute('role') ?? '';
+		if (el instanceof HTMLInputElement) {
+			if (el.type === 'checkbox' || el.type === 'radio' || el.type === 'range') return el.type;
+			return el.getAttribute('aria-autocomplete') || role === 'combobox' ? 'combobox' : 'textbox';
 		}
-	}
+		if (el instanceof HTMLSelectElement) return 'combobox';
+		if (['checkbox', 'switch'].includes(role)) return 'checkbox';
+		if (role === 'radio') return 'radio';
+		if (['combobox', 'listbox'].includes(role)) return 'combobox';
+		return 'textbox';
+	}).catch(() => 'textbox');
+	if (kind === 'range') return 'slider';
+	if (kind === 'textbox' && typeof value === 'boolean') return 'checkbox';
+	return kind as NonNullable<FieldSpec['type']>;
 }
-
-/**
- * explorer_scrape_page - Extract structured page content (forms, tables, filters)
- * Returns JSON schema-compliant data for forms, tables, and filter panels
- */
-export interface ScrapePageParams {
-	includeFormFields?: boolean;  // Extract form fields (default: true)
-	includeTables?: boolean;      // Extract data tables (default: true)
-	includeFilters?: boolean;     // Extract filter panels (default: true)
-	maxTableRows?: number;        // Max table rows to sample (default: 10)
-	formSelector?: string;        // Custom form selector (default: form, [role="form"])
-	tableSelector?: string;       // Custom table selector (default: table, [role="grid"])
-	outputPath?: string;          // Optional file path to save JSON output
-}
-
-export class ScrapePageTool implements vscode.LanguageModelTool<ScrapePageParams> {
-	async prepareInvocation(options: vscode.LanguageModelToolInvocationPrepareOptions<ScrapePageParams>) {
-		const types: string[] = [];
-		if (options.input.includeFormFields !== false) types.push('forms');
-		if (options.input.includeTables !== false) types.push('tables');
-		if (options.input.includeFilters !== false) types.push('filters');
-		
-		return {
-			invocationMessage: `Scraping page content: ${types.join(', ')}`,
-			confirmationMessages: {
-				title: 'Scrape Page Content',
-				message: new vscode.MarkdownString(`Extract structured content:\n- ${types.join('\n- ')}`)
-			}
-		};
+export interface FillFormParams { fields: FieldSpec[]; submit?: TargetInput; }
+export class FillFormTool implements vscode.LanguageModelTool<FillFormParams> {
+	async prepareInvocation(options: Prep<FillFormParams>) {
+		const preview = (options.input.fields ?? []).slice(0, 8)
+			.map(f => `${f.name ?? describeTarget(pickTarget(f))}: ${f.type === 'textbox' && /pass/i.test(f.name ?? '') ? '••••' : f.value}`).join('\n');
+		return prepared('Fill form fields', { title: 'Fill form', message: 'Fields to fill:\n```\n' + preview + '\n```' });
 	}
-
-	async invoke(options: vscode.LanguageModelToolInvocationOptions<ScrapePageParams>) {
+	async invoke(options: Opts<FillFormParams>) {
 		const page = await BrowserManager.getPage();
-		const {
-			includeFormFields = true,
-			includeTables = true,
-			includeFilters = true,
-			maxTableRows = 10,
-			formSelector = 'form, [role="form"], .form, [class*="form"]',
-			tableSelector = 'table, [role="grid"], .table, [class*="table"], [class*="DataGrid"]'
-		} = options.input;
-
-		try {
-			const pageData = await page.evaluate(({ includeFormFields, includeTables, includeFilters, maxTableRows, formSelector, tableSelector }: any) => {
-				interface FormField {
-					label: string;
-					type: string;
-					id?: string;
-					name?: string;
-					placeholder?: string;
-					required: boolean;
-					options?: string[];
-					value?: string;
-				}
-
-				interface FormSection {
-					type: 'form_section';
-					heading?: string;
-					fields: FormField[];
-				}
-
-				interface DataTable {
-					type: 'data_table';
-					heading?: string;
-					columns: string[];
-					rowCount: number;
-					sampleRows?: string[][];
-				}
-
-				interface FilterPanel {
-					type: 'filter_panel';
-					filters: Array<{
-						label: string;
-						type: string;
-						options?: string[];
-					}>;
-				}
-
-				interface PageContent {
-					pageTitle: string;
-					url: string;
-					type: 'form' | 'table' | 'dashboard' | 'mixed';
-					components: Array<FormSection | DataTable | FilterPanel>;
-				}
-
-				// Helper to get associated label for an input
-				const getLabel = (input: Element): string => {
-					// Check for aria-label
-					const ariaLabel = input.getAttribute('aria-label');
-					if (ariaLabel) return ariaLabel;
-					
-					// Check for associated label element
-					const id = input.getAttribute('id');
-					if (id) {
-						const label = document.querySelector(`label[for="${id}"]`);
-						if (label) return label.textContent?.trim() || '';
-					}
-					
-					// Check for parent label
-					const parentLabel = input.closest('label');
-					if (parentLabel) {
-						const labelText = parentLabel.textContent?.replace(input.textContent || '', '').trim();
-						if (labelText) return labelText;
-					}
-					
-					// Check for preceding label sibling
-					const prevSibling = input.previousElementSibling;
-					if (prevSibling?.tagName === 'LABEL') {
-						return prevSibling.textContent?.trim() || '';
-					}
-					
-					// Check for placeholder
-					const placeholder = input.getAttribute('placeholder');
-					if (placeholder) return placeholder;
-					
-					// Check for name attribute
-					const name = input.getAttribute('name');
-					if (name) return name.replace(/([A-Z])/g, ' $1').replace(/_/g, ' ').trim();
-					
-					return '';
-				};
-
-				// Helper to determine input type
-				const getInputType = (input: Element): string => {
-					const tagName = input.tagName.toLowerCase();
-					if (tagName === 'select') return 'dropdown';
-					if (tagName === 'textarea') return 'textarea';
-					
-					const type = input.getAttribute('type') || 'text';
-					const typeMap: {[key: string]: string} = {
-						'text': 'text',
-						'email': 'email',
-						'password': 'password',
-						'number': 'number',
-						'tel': 'phone',
-						'date': 'date',
-						'datetime-local': 'datetime',
-						'time': 'time',
-						'checkbox': 'checkbox',
-						'radio': 'radio',
-						'file': 'file',
-						'search': 'search',
-						'url': 'url'
-					};
-					return typeMap[type] || type;
-				};
-
-				// Extract form fields
-				const extractForms = (): FormSection[] => {
-					if (!includeFormFields) return [];
-					
-					const sections: FormSection[] = [];
-					const forms = document.querySelectorAll(formSelector);
-					
-					// If no forms found, look for input fields directly
-					const inputs: Element[] = forms.length > 0 
-						? Array.from(forms).flatMap(f => Array.from(f.querySelectorAll('input, select, textarea')))
-						: Array.from(document.querySelectorAll('input:not([type="hidden"]), select, textarea'));
-					
-					if (inputs.length === 0) return [];
-					
-					const fields: FormField[] = [];
-					
-					for (const input of inputs) {
-						const inputEl = input as Element;
-						const type = getInputType(inputEl);
-						if (type === 'hidden') continue;
-						
-						const field: FormField = {
-							label: getLabel(inputEl),
-							type,
-							id: inputEl.getAttribute('id') || undefined,
-							name: inputEl.getAttribute('name') || undefined,
-							placeholder: inputEl.getAttribute('placeholder') || undefined,
-							required: inputEl.hasAttribute('required') || inputEl.getAttribute('aria-required') === 'true'
-						};
-						
-						// Get options for select/dropdown
-						if (inputEl.tagName.toLowerCase() === 'select') {
-							const options = Array.from(inputEl.querySelectorAll('option'))
-								.map((opt: Element) => (opt as HTMLElement).textContent?.trim() || '')
-								.filter(text => text);
-							if (options.length > 0) field.options = options;
-						}
-						
-						// Get current value (not for password)
-						if (type !== 'password') {
-							const value = (inputEl as HTMLInputElement).value;
-							if (value) field.value = value;
-						}
-						
-						fields.push(field);
-					}
-					
-					if (fields.length > 0) {
-						// Try to find a heading for the form
-						const formContainer = forms[0] || (inputs[0] as Element)?.closest('section, article, div[class*="card"], div[class*="panel"]');
-						const heading = formContainer?.querySelector('h1, h2, h3, h4, legend')?.textContent?.trim();
-						
-						sections.push({
-							type: 'form_section',
-							heading: heading || undefined,
-							fields
-						});
-					}
-					
-					return sections;
-				};
-
-				// Extract data tables
-				const extractTables = (): DataTable[] => {
-					if (!includeTables) return [];
-					
-					const tables: DataTable[] = [];
-					const tableElements = document.querySelectorAll(tableSelector);
-					
-					for (const table of Array.from(tableElements)) {
-						// Get columns from thead or first row
-						const headerRow = table.querySelector('thead tr, tr:first-child');
-						const columns = headerRow 
-							? Array.from(headerRow.querySelectorAll('th, td')).map((cell) => (cell as HTMLElement).textContent?.trim() || '')
-							: [];
-						
-						// Get row count
-						const rows = table.querySelectorAll('tbody tr, tr:not(:first-child)');
-						const rowCount = rows.length;
-						
-						// Sample some rows
-						const sampleRows: string[][] = [];
-						for (let i = 0; i < Math.min(rowCount, maxTableRows); i++) {
-							const row = rows[i];
-							const cells = Array.from(row.querySelectorAll('td, th'))
-								.map((cell) => (cell as HTMLElement).textContent?.trim().substring(0, 50) || '');
-							sampleRows.push(cells);
-						}
-						
-						// Try to find table heading
-						const tableContainer = table.closest('section, article, div[class*="card"], div[class*="panel"]');
-						const heading = tableContainer?.querySelector('h1, h2, h3, h4, caption')?.textContent?.trim();
-						
-						if (columns.length > 0 || rowCount > 0) {
-							tables.push({
-								type: 'data_table',
-								heading: heading || undefined,
-								columns: columns.filter(c => c),
-								rowCount,
-								sampleRows: sampleRows.length > 0 ? sampleRows : undefined
-							});
-						}
-					}
-					
-					return tables;
-				};
-
-				// Extract filter panels
-				const extractFilters = (): FilterPanel[] => {
-					if (!includeFilters) return [];
-					
-					const filters: FilterPanel[] = [];
-					
-					// Look for common filter patterns
-					const filterContainers = document.querySelectorAll(
-						'[class*="filter"], [class*="Filter"], [role="search"], form[class*="search"], .search-form'
-					);
-					
-					for (const container of Array.from(filterContainers)) {
-						const filterItems: FilterPanel['filters'] = [];
-						
-						// Find checkboxes (often used in filters)
-						const checkboxGroups = container.querySelectorAll('input[type="checkbox"]');
-						if (checkboxGroups.length > 0) {
-							const groupedByName = new Map<string, string[]>();
-							for (const cb of Array.from(checkboxGroups)) {
-								const label = getLabel(cb);
-								const name = cb.getAttribute('name') || 'options';
-								if (!groupedByName.has(name)) groupedByName.set(name, []);
-								if (label) groupedByName.get(name)!.push(label);
-							}
-							
-							for (const [name, options] of groupedByName) {
-								filterItems.push({
-									label: name.replace(/([A-Z])/g, ' $1').replace(/_/g, ' ').trim(),
-									type: 'checkbox_group',
-									options
-								});
-							}
-						}
-						
-						// Find select dropdowns
-						const selects = container.querySelectorAll('select');
-						for (const select of Array.from(selects)) {
-							const label = getLabel(select);
-							const options = Array.from(select.querySelectorAll('option'))
-								.map(opt => opt.textContent?.trim() || '')
-								.filter(text => text);
-							
-							filterItems.push({
-								label: label || select.getAttribute('name') || 'Filter',
-								type: 'dropdown',
-								options
-							});
-						}
-						
-						// Find text search inputs
-						const searchInputs = container.querySelectorAll('input[type="search"], input[type="text"]');
-						for (const input of Array.from(searchInputs)) {
-							const label = getLabel(input);
-							filterItems.push({
-								label: label || 'Search',
-								type: 'search'
-							});
-						}
-						
-						if (filterItems.length > 0) {
-							filters.push({
-								type: 'filter_panel',
-								filters: filterItems
-							});
-						}
-					}
-					
-					return filters;
-				};
-
-				// Determine page type
-				const determinePageType = (forms: FormSection[], tables: DataTable[]): PageContent['type'] => {
-					const hasForm = forms.length > 0 && forms.some(f => f.fields.length > 2);
-					const hasTable = tables.length > 0 && tables.some(t => t.rowCount > 0);
-					
-					if (hasForm && hasTable) return 'mixed';
-					if (hasForm) return 'form';
-					if (hasTable) return 'table';
-					return 'dashboard';
-				};
-
-				// Build the result
-				const forms = extractForms();
-				const tables = extractTables();
-				const filters = extractFilters();
-				
-				const pageContent: PageContent = {
-					pageTitle: document.title,
-					url: window.location.href,
-					type: determinePageType(forms, tables),
-					components: [...forms, ...tables, ...filters]
-				};
-				
-				return pageContent;
-			}, { includeFormFields, includeTables, includeFilters, maxTableRows, formSelector, tableSelector });
-
-			// Format output
-			const output = JSON.stringify(pageData, null, 2);
-			
-			// Summary
-			let summary = `## Page Content Scraping Complete\n\n`;
-			summary += `- **Page Title:** ${pageData.pageTitle}\n`;
-			summary += `- **URL:** ${pageData.url}\n`;
-			summary += `- **Page Type:** ${pageData.type}\n`;
-			summary += `- **Components Found:** ${pageData.components.length}\n\n`;
-			
-			// Component breakdown
-			const formSections = pageData.components.filter((c: any) => c.type === 'form_section');
-			const dataTables = pageData.components.filter((c: any) => c.type === 'data_table');
-			const filterPanels = pageData.components.filter((c: any) => c.type === 'filter_panel');
-			
-			if (formSections.length > 0) {
-				const totalFields = formSections.reduce((acc: number, f: any) => acc + f.fields.length, 0);
-				summary += `### Forms: ${formSections.length} section(s), ${totalFields} field(s)\n`;
+		const fields = options.input.fields ?? [];
+		if (fields.length === 0) throw new ToolError('INVALID_ARGS', 'fields is required.');
+		const done: string[] = [];
+		for (const f of fields) {
+			const t = pickTarget(f);
+			if (!hasTarget(t)) {
+				if (!f.name) throw new ToolError('INVALID_ARGS', 'Each field needs a target (ref, selector, label, …) or a name used as its label.');
+				t.label = f.name;
 			}
-			if (dataTables.length > 0) {
-				const totalRows = dataTables.reduce((acc: number, t: any) => acc + t.rowCount, 0);
-				summary += `### Tables: ${dataTables.length} table(s), ${totalRows} row(s)\n`;
-			}
-			if (filterPanels.length > 0) {
-				const totalFilters = filterPanels.reduce((acc: number, f: any) => acc + f.filters.length, 0);
-				summary += `### Filters: ${filterPanels.length} panel(s), ${totalFilters} filter(s)\n`;
-			}
-			
-			summary += `\n### JSON Output\n\`\`\`json\n${output}\n\`\`\``;
-			
-			// Save to file if outputPath provided
-			if (options.input.outputPath) {
-				const fileUri = vscode.Uri.file(options.input.outputPath.trim());
-				await vscode.workspace.fs.writeFile(fileUri, Buffer.from(output, 'utf8'));
-				summary += `\n\n**Saved to:** ${options.input.outputPath}`;
-			}
-			
-			return result([textPart(summary)]);
-		} catch (error: any) {
-			return result([textPart(`Error scraping page content: ${error.message}`)]);
-		}
-	}
-}
-
-// ----------------------------
-// Wait For Element Tool
-// ----------------------------
-interface WaitForElementParams {
-	element?: string;        // Human-readable description
-	ref?: string;            // Element ref from snapshot
-	text?: string;           // Find by visible text
-	selector?: string;       // CSS or XPath selector
-	toLeftOf?: string;       // Positional targeting
-	toRightOf?: string;
-	above?: string;
-	below?: string;
-	state: 'visible' | 'hidden' | 'attached' | 'detached';  // What to wait for
-	timeout?: number;        // Max wait time in ms (default 30000)
-}
-
-export class WaitForElementTool implements vscode.LanguageModelTool<WaitForElementParams> {
-	async prepareInvocation(options: vscode.LanguageModelToolInvocationPrepareOptions<WaitForElementParams>) {
-		const { ref, text, selector, state, element, toLeftOf, toRightOf, above, below } = options.input;
-		let target = ref ? `ref=${ref}` : (text ? `text="${text}"` : (selector ? `selector="${selector}"` : element || 'element'));
-		if (toLeftOf) target += ` to left of "${toLeftOf}"`;
-		if (toRightOf) target += ` to right of "${toRightOf}"`;
-		if (above) target += ` above "${above}"`;
-		if (below) target += ` below "${below}"`;
-		return {
-			invocationMessage: `Wait for ${target} to become ${state}`,
-			confirmationMessages: {
-				title: 'Wait for element',
-				message: new vscode.MarkdownString(`Wait for ${target} to become **${state}**`)
-			}
-		};
-	}
-	async invoke(
-		options: vscode.LanguageModelToolInvocationOptions<WaitForElementParams>,
-		_token: vscode.CancellationToken
-	): Promise<vscode.LanguageModelToolResult> {
-		const page = await BrowserManager.getPage();
-		
-		try {
-			const { state, timeout = 30000, ref, text, selector, toLeftOf, toRightOf, above, below, element } = options.input;
-			const startTime = Date.now();
-			
-			// Determine the locator based on provided targeting
-			let locator: any;
-			let targetDescription = element || '';
-			
-			if (ref) {
-				// For ref, we need to get the element handle and find a selector
-				// Since waitFor needs a locator, we'll try to re-find the element by its properties
-				const elementHandle = BrowserManager.getElementByRef(ref);
-				if (!elementHandle) {
-					return result([textPart(`Error: ref="${ref}" not found. Use explorer_find or explorer_snapshot first.`)]);
-				}
-				// Get a unique selector for this element
-				const uniqueSelector = await page.evaluate((el: any) => {
-					if (el.id) return `#${el.id}`;
-					if (el.name) return `[name="${el.name}"]`;
-					// Build a path based selector
-					const getPath = (elem: Element): string => {
-						if (elem.id) return `#${elem.id}`;
-						if (elem === document.body) return 'body';
-						const parent = elem.parentElement;
-						if (!parent) return elem.tagName.toLowerCase();
-						const siblings = Array.from(parent.children);
-						const index = siblings.indexOf(elem) + 1;
-						return `${getPath(parent)} > ${elem.tagName.toLowerCase()}:nth-child(${index})`;
-					};
-					return getPath(el);
-				}, elementHandle);
-				locator = page.locator(uniqueSelector);
-				targetDescription = targetDescription || `ref=${ref}`;
-			} else if (selector) {
-				// Use selector directly (supports CSS and xpath=)
-				locator = getLocator(page, selector);
-				targetDescription = targetDescription || `selector="${selector}"`;
-			} else if (text) {
-				// Find by text
-				locator = page.getByText(text, { exact: false });
-				targetDescription = targetDescription || `text="${text}"`;
-			} else {
-				return result([textPart('Error: Must provide ref, selector, or text to identify the element.')]);
-			}
-			
-			// Note: For positional targeting with waitFor, we use the base locator
-			// Positional filtering is more complex with waitFor, so we log a note
-			if (toLeftOf) targetDescription += ` (toLeftOf="${toLeftOf}")`;
-			if (toRightOf) targetDescription += ` (toRightOf="${toRightOf}")`;
-			if (above) targetDescription += ` (above="${above}")`;
-			if (below) targetDescription += ` (below="${below}")`;
-			
-			// Wait for the specified state
+			const label = f.name ?? describeTarget(t);
+			let loc: Locator;
 			try {
-				await locator.first().waitFor({ state, timeout });
-				const elapsed = Date.now() - startTime;
-				return result([textPart(`✓ Element ${state} after ${elapsed}ms. Target: ${targetDescription}`)]);
+				loc = await resolveTarget(page, t, BrowserManager);
 			} catch (e: any) {
-				return result([textPart(`✗ Timeout (${timeout}ms) waiting for element to become ${state}. Target: ${targetDescription}`)]);
+				throw new ToolError('NOT_FOUND', `Field "${label}": ${e.plainMessage ?? e.message}`, `Filled so far: ${done.join(', ') || 'none'}.`);
 			}
-		} catch (error: any) {
-			return result([textPart(`Error waiting for element: ${error.message}`)]);
+			const v = f.value;
+			const type = f.type ?? await inferFieldType(loc, v);
+			switch (type) {
+				case 'checkbox':
+					await loc.setChecked(v === true || String(v).toLowerCase() === 'true');
+					break;
+				case 'radio':
+					await loc.check();
+					break;
+				case 'combobox':
+					await selectInDropdown(page, loc, [String(v)], 10000);
+					break;
+				case 'slider':
+					await loc.evaluate((el: Element, val: string) => {
+						const input = el as HTMLInputElement;
+						input.value = val;
+						input.dispatchEvent(new Event('input', { bubbles: true }));
+						input.dispatchEvent(new Event('change', { bubbles: true }));
+					}, String(v));
+					break;
+				default:
+					await loc.fill(String(v));
+			}
+			done.push(label);
 		}
+		if (options.input.submit && hasTarget(pickTarget(options.input.submit))) {
+			await (await locate(page, options.input.submit)).click();
+			return textResult(`Filled ${done.length} field(s) and submitted: ${done.join(', ')}`);
+		}
+		return textResult(`Filled ${done.length} field(s): ${done.join(', ')}`);
 	}
 }
 
+export interface DragParams {
+	startElement?: string; startRef?: string; startSelector?: string; startText?: string;
+	endElement?: string; endRef?: string; endSelector?: string; endText?: string;
+}
+export class DragTool implements vscode.LanguageModelTool<DragParams> {
+	async prepareInvocation(options: Prep<DragParams>) {
+		const i = options.input;
+		const from = i.startElement ?? i.startRef ?? i.startSelector ?? i.startText;
+		const to = i.endElement ?? i.endRef ?? i.endSelector ?? i.endText;
+		return prepared(`Drag ${from} to ${to}`, { title: 'Drag and drop', message: `From: ${from}\n\nTo: ${to}` });
+	}
+	async invoke(options: Opts<DragParams>) {
+		const page = await BrowserManager.getPage();
+		const i = options.input;
+		const start = await locate(page, { ref: i.startRef, selector: i.startSelector, text: i.startText });
+		const end = await locate(page, { ref: i.endRef, selector: i.endSelector, text: i.endText });
+		try {
+			await start.dragTo(end, { timeout: 10000 });
+		} catch {
+			const a = await start.boundingBox();
+			const b = await end.boundingBox();
+			if (!a || !b) throw new ToolError('NOT_VISIBLE', 'Drag source or target is not visible.');
+			await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+			await page.mouse.down();
+			await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 10 });
+			await page.mouse.up();
+		}
+		return textResult(`Dragged ${i.startElement ?? 'source'} to ${i.endElement ?? 'target'}`);
+	}
+}
+
+export interface FileUploadParams extends TargetInput { paths: string[] | string; }
+export class FileUploadTool implements vscode.LanguageModelTool<FileUploadParams> {
+	async prepareInvocation(options: Prep<FileUploadParams>) {
+		const files = ([] as string[]).concat(options.input.paths ?? []);
+		return prepared(`Upload ${files.length} file(s)`, { title: 'Upload files', message: `Files:\n- ${files.join('\n- ')}` });
+	}
+	async invoke(options: Opts<FileUploadParams>) {
+		const page = await BrowserManager.getPage();
+		const files = ([] as string[]).concat(options.input.paths ?? []).map(resolveUserPath);
+		if (files.length === 0) throw new ToolError('INVALID_ARGS', 'paths is required.');
+		const missing = files.filter(f => !fs.existsSync(f));
+		if (missing.length) throw new ToolError('NOT_FOUND', `File(s) not found: ${missing.join(', ')}`);
+
+		const t = pickTarget(options.input);
+		const loc = hasTarget(t)
+			? await resolveTarget(page, t, BrowserManager)
+			: page.locator('input[type="file"]').first();
+		const isFileInput = await loc.evaluate((el: Element) => el instanceof HTMLInputElement && el.type === 'file').catch(() => false);
+		if (isFileInput) {
+			await loc.setInputFiles(files);
+		} else {
+			// Trigger element (e.g. an "Upload" button) opens a file chooser.
+			// Tell an active recorder to record these paths instead of prompting the user.
+			markAgentUpload(files);
+			try {
+				const [chooser] = await Promise.all([
+					page.waitForEvent('filechooser', { timeout: 10000 }),
+					loc.click(),
+				]);
+				await chooser.setFiles(files);
+			} finally {
+				setTimeout(() => markAgentUpload(undefined), 1000);
+			}
+		}
+		return textResult(`Uploaded ${files.length} file(s): ${files.join(', ')}`);
+	}
+}
+
+export interface HandleDialogParams { accept: boolean; promptText?: string; }
+export class HandleDialogTool implements vscode.LanguageModelTool<HandleDialogParams> {
+	async prepareInvocation(options: Prep<HandleDialogParams>) { return prepared(`${options.input.accept ? 'Accept' : 'Dismiss'} next dialog`); }
+	async invoke(options: Opts<HandleDialogParams>) {
+		await BrowserManager.getPage();
+		const last = BrowserManager.getLastDialogInfo();
+		BrowserManager.setNextDialogAction(options.input.accept !== false, options.input.promptText);
+		const prior = last?.handled ? `Last dialog (${last.type} "${last.message}") was auto-${last.response}. ` : '';
+		return textResult(`${prior}The next dialog will be ${options.input.accept !== false ? 'accepted' : 'dismissed'}${options.input.promptText ? ` with prompt text "${options.input.promptText}"` : ''}. Call this BEFORE the action that opens it.`);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Reading the page
+// ---------------------------------------------------------------------------
+
+export interface ExtractParams extends TargetInput { maxLength?: number; trimWhitespace?: boolean; }
+export class ExtractTool implements vscode.LanguageModelTool<ExtractParams> {
+	async prepareInvocation(options: Prep<ExtractParams>) {
+		return prepared(`Extracting text${hasTarget(pickTarget(options.input)) ? ` from ${targetLabel(options.input)}` : ''}`);
+	}
+	async invoke(options: Opts<ExtractParams>) {
+		const page = await BrowserManager.getPage();
+		let text: string;
+		if (hasTarget(pickTarget(options.input))) {
+			const loc = await locate(page, options.input, { timeout: options.input.timeout ?? 10000 });
+			text = await loc.innerText();
+		} else {
+			text = await page.evaluate(() => document.body?.innerText ?? '');
+		}
+		if (options.input.trimWhitespace !== false) {
+			text = text.replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, '\n').trim();
+		}
+		return textResult(truncate(text, options.input.maxLength ?? 8000, 'Pass a larger maxLength or target a smaller element.'));
+	}
+}
+
+export interface SnapshotParams { interactiveOnly?: boolean; within?: string; maxDepth?: number; maxChars?: number; }
+export class SnapshotTool implements vscode.LanguageModelTool<SnapshotParams> {
+	async prepareInvocation() { return prepared('Capturing accessibility snapshot'); }
+	async invoke(options: Opts<SnapshotParams>) {
+		const page = await BrowserManager.getPage();
+		const input = options.input ?? {};
+		const snap = await captureSnapshot(page);
+		const yaml = filterSnapshot(snap.yaml, { interactiveOnly: input.interactiveOnly, within: input.within, maxDepth: input.maxDepth });
+		const tabs = page.context().pages().length;
+		const out: string[] = [
+			`- Page URL: ${page.url()}`,
+			`- Page Title: ${await page.title()}`,
+		];
+		if (tabs > 1) out.push(`- Open tabs: ${tabs} (use explorer_tabs to switch)`);
+		if (input.within && !yaml) out.push(`- No node contains "${input.within}"`);
+		out.push('- Page Snapshot:', '```yaml', truncate(yaml, input.maxChars ?? getMaxOutputChars(), 'Use interactiveOnly=true, within="<text>" or maxDepth to narrow the snapshot.'), '```');
+		if (snap.hasRefs) {
+			out.push(`\n${countRefs(yaml)} element refs. Use them as ref="eN" with explorer_click/type/select/etc. Refs expire when the page changes.`);
+		} else {
+			out.push('\nNote: this Playwright version does not provide element refs; target elements by role/name, label, or text instead.');
+		}
+		return textResult(out.join('\n'));
+	}
+}
+
+export interface ScreenshotParams extends TargetInput {
+	type?: 'png' | 'jpeg';
+	fullPage?: boolean;
+	outputPath?: string;
+	includeImage?: boolean;
+	quality?: number;
+}
+export class ScreenshotTool implements vscode.LanguageModelTool<ScreenshotParams> {
+	async prepareInvocation(options: Prep<ScreenshotParams>) {
+		const t = hasTarget(pickTarget(options.input)) ? ` of ${targetLabel(options.input)}` : ' of page';
+		return prepared(`Capturing screenshot${t}`);
+	}
+	async invoke(options: Opts<ScreenshotParams>) {
+		const page = await BrowserManager.getPage();
+		const { fullPage = false, includeImage = true } = options.input;
+		const type = options.input.type ?? 'png';
+		const filePath = artifactPath('screenshot', type === 'jpeg' ? 'jpg' : 'png', options.input.outputPath);
+		const shotOpts: any = { path: filePath, type, ...(type === 'jpeg' ? { quality: options.input.quality ?? 80 } : {}) };
+		let buffer: Buffer;
+		if (hasTarget(pickTarget(options.input))) {
+			buffer = await (await locate(page, options.input)).screenshot(shotOpts);
+		} else {
+			buffer = await page.screenshot({ ...shotOpts, fullPage });
+		}
+		const parts: unknown[] = [textPart(`Saved screenshot to ${filePath}`)];
+		if (includeImage && buffer.length < 4 * 1024 * 1024) {
+			const img = imagePart(new Uint8Array(buffer), type === 'jpeg' ? 'image/jpeg' : 'image/png');
+			if (img) parts.push(img);
+		}
+		return withData(result(parts), { path: filePath, bytes: buffer.length });
+	}
+}
+
+export interface ConsoleParams { onlyErrors?: boolean; filter?: string; limit?: number; clear?: boolean; }
+export class ConsoleMessagesTool implements vscode.LanguageModelTool<ConsoleParams> {
+	async prepareInvocation() { return prepared('Reading console messages'); }
+	async invoke(options: Opts<ConsoleParams>) {
+		await BrowserManager.getPage();
+		const { onlyErrors, filter, limit = 100, clear } = options.input ?? {};
+		let items = BrowserManager.getConsoleMessages(onlyErrors);
+		if (filter) {
+			const f = filter.toLowerCase();
+			items = items.filter(m => m.text.toLowerCase().includes(f));
+		}
+		const shown = items.slice(-limit);
+		if (clear) BrowserManager.clearConsole();
+		if (shown.length === 0) return withData(textResult('No console messages.'), []);
+		const text = shown.map(m => `[${m.type}] ${m.text}`).join('\n');
+		const header = items.length > shown.length ? `Showing last ${shown.length} of ${items.length} messages\n` : '';
+		return withData(textResult(truncate(header + text, getMaxOutputChars())), shown);
+	}
+}
+
+const STATIC_TYPES = new Set(['image', 'stylesheet', 'font', 'media', 'manifest', 'other']);
+export interface NetworkRequestsParams {
+	filter?: string;
+	resourceType?: string;
+	onlyFailed?: boolean;
+	includeStatic?: boolean;
+	limit?: number;
+	clear?: boolean;
+}
+export class NetworkRequestsTool implements vscode.LanguageModelTool<NetworkRequestsParams> {
+	async prepareInvocation() { return prepared('Listing network requests'); }
+	async invoke(options: Opts<NetworkRequestsParams>) {
+		await BrowserManager.getPage();
+		const { filter, resourceType, onlyFailed, includeStatic, limit = 100, clear } = options.input ?? {};
+		let items = BrowserManager.getNetworkRequests();
+		if (!includeStatic && !resourceType) items = items.filter(r => !STATIC_TYPES.has(r.resourceType));
+		if (resourceType) items = items.filter(r => r.resourceType === resourceType);
+		if (filter) {
+			let re: RegExp | undefined;
+			try { re = new RegExp(filter, 'i'); } catch { re = undefined; }
+			items = items.filter(r => re ? re.test(r.url) : r.url.includes(filter));
+		}
+		if (onlyFailed) items = items.filter(r => r.failure || (r.status !== undefined && r.status >= 400));
+		const shown = items.slice(-limit);
+		if (clear) BrowserManager.clearNetwork();
+		if (shown.length === 0) return withData(textResult('No matching network requests.'), []);
+		const lines = shown.map(r => `#${r.id} ${r.method} ${r.url} → ${r.failure ? `FAILED (${r.failure})` : r.status ?? 'pending'}${r.duration !== undefined ? ` ${r.duration}ms` : ''} [${r.resourceType}]`);
+		const header = items.length > shown.length ? `Showing last ${shown.length} of ${items.length} requests\n` : '';
+		return withData(textResult(truncate(header + lines.join('\n') + '\n\nUse explorer_network_request with id=<#> to read a response body.', getMaxOutputChars())), shown);
+	}
+}
+
+export interface EvaluateParams extends TargetInput { function: string; arg?: unknown; }
+export class EvaluateTool implements vscode.LanguageModelTool<EvaluateParams> {
+	async prepareInvocation(options: Prep<EvaluateParams>) {
+		const ctx = hasTarget(pickTarget(options.input)) ? ` on ${targetLabel(options.input)}` : ' in page';
+		const code = (options.input.function ?? '').slice(0, 500);
+		return prepared(`Evaluating JavaScript${ctx}`, { title: 'Run JavaScript in the page', message: '```js\n' + code + '\n```' });
+	}
+	async invoke(options: Opts<EvaluateParams>) {
+		if (!isEvaluateAllowed()) {
+			throw new ToolError('DISABLED', 'JavaScript evaluation is disabled (webcure.allowEvaluate = false).');
+		}
+		const page = await BrowserManager.getPage();
+		const fnText = options.input.function;
+		if (!fnText) throw new ToolError('INVALID_ARGS', 'function is required, e.g. "() => document.title" or "(el) => el.value".');
+		const arg = options.input.arg;
+		const isFn = /^\s*(async\s+)?(function\b|\(|[\w$]+\s*=>)/.test(fnText);
+		const body = isFn ? `return (${fnText})` : `return (() => (${fnText}))`;
+		const loc = hasTarget(pickTarget(options.input)) ? await locate(page, options.input) : undefined;
+		let out: unknown;
+		try {
+			if (loc) {
+				// Playwright serializes the function source and runs it via CDP, so page CSP doesn't block it.
+				out = await loc.evaluate(new Function('el', 'arg', `${body}(el, arg);`) as any, arg);
+			} else {
+				out = await page.evaluate(new Function('arg', `${body}(arg);`) as any, arg);
+			}
+		} catch (e: any) {
+			throw new ToolError('INVALID_ARGS', `Evaluation failed: ${e?.message ?? e}`,
+				'Pass a function expression like "() => document.title" or "(el) => el.textContent".');
+		}
+		return withData(textResult(truncate(stringify(out), getMaxOutputChars())), out);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Waiting
+// ---------------------------------------------------------------------------
+
+export interface WaitForParams {
+	time?: number;
+	text?: string;
+	textGone?: string;
+	url?: string;
+	loadState?: 'load' | 'domcontentloaded' | 'networkidle';
+	timeout?: number;
+}
+export class WaitForTool implements vscode.LanguageModelTool<WaitForParams> {
+	async prepareInvocation(options: Prep<WaitForParams>) {
+		const i = options.input;
+		const what = i.time ? `${i.time}s` : i.text ? `"${i.text}"` : i.textGone ? `"${i.textGone}" to disappear` : i.url ? `URL ${i.url}` : i.loadState ?? '';
+		return prepared(`Waiting for ${what}`);
+	}
+	async invoke(options: Opts<WaitForParams>) {
+		const page = await BrowserManager.getPage();
+		const { time, text, textGone, url, loadState, timeout = 30000 } = options.input;
+		const started = Date.now();
+		const elapsed = () => `${Date.now() - started}ms`;
+		try {
+			if (time) {
+				await page.waitForTimeout(Math.min(time, 300) * 1000);
+				return textResult(`Waited ${time}s`);
+			}
+			if (text) {
+				await page.getByText(text, { exact: false }).first().waitFor({ state: 'visible', timeout });
+				return textResult(`Text appeared after ${elapsed()}: ${text}`);
+			}
+			if (textGone) {
+				await page.getByText(textGone, { exact: false }).first().waitFor({ state: 'hidden', timeout });
+				return textResult(`Text disappeared after ${elapsed()}: ${textGone}`);
+			}
+			if (url) {
+				await page.waitForURL(u => u.href.includes(url) || globMatch(url, u.href), { timeout });
+				return textResult(`URL matched after ${elapsed()}: ${page.url()}`);
+			}
+			if (loadState) {
+				await page.waitForLoadState(loadState, { timeout });
+				return textResult(`Reached ${loadState} after ${elapsed()}`);
+			}
+		} catch (e: any) {
+			if (/Timeout/i.test(e?.message ?? '')) {
+				throw new ToolError('TIMEOUT', `Timed out after ${timeout}ms waiting for ${text ?? textGone ?? url ?? loadState}.`);
+			}
+			throw e;
+		}
+		throw new ToolError('INVALID_ARGS', 'Nothing to wait for.', 'Pass time, text, textGone, url or loadState.');
+	}
+}
+
+function globMatch(pattern: string, value: string): boolean {
+	if (!pattern.includes('*')) return false;
+	const re = new RegExp('^' + pattern.split('*').map(s => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$');
+	return re.test(value);
+}
+
+export interface WaitForElementParams extends TargetInput {
+	state?: 'visible' | 'hidden' | 'attached' | 'detached';
+}
+export class WaitForElementTool implements vscode.LanguageModelTool<WaitForElementParams> {
+	async prepareInvocation(options: Prep<WaitForElementParams>) {
+		return prepared(`Waiting for ${targetLabel(options.input)} to be ${options.input.state ?? 'visible'}`);
+	}
+	async invoke(options: Opts<WaitForElementParams>) {
+		const page = await BrowserManager.getPage();
+		const { state = 'visible', timeout = 30000 } = options.input;
+		const started = Date.now();
+		const t = requireTarget(options.input);
+		const positional = !!(t.toLeftOf || t.toRightOf || t.above || t.below || t.near);
+		try {
+			if (positional) {
+				if (state === 'hidden' || state === 'detached') {
+					throw new ToolError('INVALID_ARGS', 'Positional filters cannot be combined with state=hidden/detached.', 'Use a ref, selector or text target instead.');
+				}
+				await resolveTarget(page, t, BrowserManager, { timeout });
+			} else {
+				const loc = await resolveTarget(page, t, BrowserManager, { mustExist: false });
+				await loc.waitFor({ state, timeout });
+			}
+		} catch (e: any) {
+			if (e instanceof ToolError && e.code !== 'NOT_FOUND') throw e;
+			if (e instanceof ToolError || /Timeout/i.test(e?.message ?? '')) {
+				throw new ToolError('TIMEOUT', `Timed out after ${timeout}ms waiting for ${targetLabel(options.input)} to be ${state}.`);
+			}
+			throw e;
+		}
+		return textResult(`✓ ${targetLabel(options.input)} is ${state} (after ${Date.now() - started}ms)`);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Helium-style find + interact
+// ---------------------------------------------------------------------------
+
+const INTERACTIVE_SELECTOR = 'input:not([type="hidden"]), textarea, button, a[href], select, [role="button"], [role="link"], [role="textbox"], [role="checkbox"], [role="radio"], [role="combobox"], [role="menuitem"], [role="tab"], [role="switch"], [onclick]';
+
+async function describeElement(loc: Locator): Promise<string> {
+	const info = await loc.evaluate((el: Element) => {
+		const e = el as HTMLElement & { value?: string; type?: string };
+		return {
+			tag: el.tagName.toLowerCase(),
+			type: el.getAttribute('type') || '',
+			id: el.id || '',
+			name: el.getAttribute('name') || '',
+			role: el.getAttribute('role') || '',
+			aria: el.getAttribute('aria-label') || '',
+			placeholder: el.getAttribute('placeholder') || '',
+			text: (e.innerText || el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 60),
+			value: typeof e.value === 'string' && e.type !== 'password' ? e.value.slice(0, 40) : '',
+			disabled: (e as any).disabled === true || el.getAttribute('aria-disabled') === 'true',
+		};
+	});
+	const box = await loc.boundingBox().catch(() => null);
+	const visible = await loc.isVisible().catch(() => false);
+	let d = `<${info.tag}${info.type ? ` type="${info.type}"` : ''}${info.id ? ` id="${info.id}"` : ''}${info.name ? ` name="${info.name}"` : ''}${info.role ? ` role="${info.role}"` : ''}>`;
+	if (info.aria) d += ` aria-label="${info.aria}"`;
+	if (info.placeholder) d += ` placeholder="${info.placeholder}"`;
+	if (info.text) d += ` "${info.text}"`;
+	if (info.value) d += ` value="${info.value}"`;
+	if (info.disabled) d += ' (disabled)';
+	if (!visible) d += ' (hidden)';
+	if (box) d += ` @(${Math.round(box.x)},${Math.round(box.y)} ${Math.round(box.width)}x${Math.round(box.height)})`;
+	return d;
+}
+
+export interface FindParams extends TargetInput { index?: number; limit?: number; }
+export class FindTool implements vscode.LanguageModelTool<FindParams> {
+	async prepareInvocation(options: Prep<FindParams>) { return prepared(`Finding ${describeTarget(pickTarget(options.input))}`); }
+	async invoke(options: Opts<FindParams>) {
+		const page = await BrowserManager.getPage();
+		const { limit = 10, index } = options.input;
+		const t = pickTarget(options.input);
+		delete t.nth;
+		delete t.index;
+		if (!hasTarget(t)) t.selector = INTERACTIVE_SELECTOR;
+		const matches = await resolveAll(page, t, BrowserManager, { timeout: options.input.timeout ?? 3000, limit: Math.max(limit, (index ?? 0) + 1) });
+		if (matches.length === 0) {
+			throw new ToolError('NOT_FOUND', `No elements match ${describeTarget(t)}.`, 'Try a shorter text, exact=false, role/label targeting, or explorer_snapshot.');
+		}
+		const selected = index !== undefined ? [matches[index]].filter(Boolean) : matches.slice(0, limit);
+		if (selected.length === 0) throw new ToolError('NOT_FOUND', `Only ${matches.length} match(es); index ${index} requested.`);
+		const lines: string[] = [`Found ${matches.length}${matches.length >= Math.max(limit, (index ?? 0) + 1) ? '+' : ''} element(s) matching ${describeTarget(t)}:`];
+		const data: { ref: string; description: string }[] = [];
+		for (const loc of selected) {
+			const ref = BrowserManager.registerLocator(loc);
+			const desc = await describeElement(loc).catch(() => '(detached)');
+			lines.push(`  [ref=${ref}] ${desc}`);
+			data.push({ ref, description: desc });
+		}
+		lines.push(`\nUse ref="${data[0].ref}" with explorer_click / explorer_type / explorer_interact.`);
+		return withData(textResult(lines.join('\n')), data);
+	}
+}
+
+export type InteractAction = 'click' | 'dblclick' | 'rightclick' | 'type' | 'fill' | 'append' | 'hover' | 'clear' | 'select'
+	| 'focus' | 'blur' | 'check' | 'uncheck' | 'press' | 'scrollIntoView';
+export interface InteractParams extends TargetInput { action: InteractAction; value?: string; waitAfter?: WaitAfter; }
+export class InteractTool implements vscode.LanguageModelTool<InteractParams> {
+	async prepareInvocation(options: Prep<InteractParams>) {
+		const { action, value } = options.input;
+		const t = targetLabel(options.input);
+		const readOnly = action === 'hover' || action === 'focus' || action === 'scrollIntoView';
+		const msg = `${action} on ${t}${value && action !== 'type' && action !== 'fill' ? ` (${value})` : ''}`;
+		return readOnly ? prepared(msg) : prepared(msg, { title: `Interact: ${action}`, message: `**Action:** ${action}\n\n**Target:** ${t}` });
+	}
+	async invoke(options: Opts<InteractParams>) {
+		const page = await BrowserManager.getPage();
+		const { action, value } = options.input;
+		const loc = await locate(page, options.input);
+		const needValue = () => {
+			if (value === undefined || value === null || value === '') {
+				throw new ToolError('INVALID_ARGS', `action "${action}" requires value.`);
+			}
+			return String(value);
+		};
+		let msg: string;
+		const { dialogNote } = await withDialogCapture(async () => {
+			switch (action) {
+				case 'click': await loc.click(); msg = 'Clicked'; break;
+				case 'dblclick': await loc.dblclick(); msg = 'Double-clicked'; break;
+				case 'rightclick': await loc.click({ button: 'right' }); msg = 'Right-clicked'; break;
+				case 'type':
+				case 'fill': await loc.fill(needValue()); msg = `Typed ${needValue().length} character(s) into`; break;
+				case 'append': await loc.focus(); await loc.pressSequentially(needValue()); msg = 'Appended text to'; break;
+				case 'hover': await loc.hover(); msg = 'Hovered'; break;
+				case 'clear': await loc.clear(); msg = 'Cleared'; break;
+				case 'select': await selectInDropdown(page, loc, [needValue()], 10000); msg = `Selected "${value}" in`; break;
+				case 'focus': await loc.focus(); msg = 'Focused'; break;
+				case 'blur': await loc.blur(); msg = 'Blurred'; break;
+				case 'check': await loc.check(); msg = 'Checked'; break;
+				case 'uncheck': await loc.uncheck(); msg = 'Unchecked'; break;
+				case 'press': await loc.press(needValue()); msg = `Pressed ${value} on`; break;
+				case 'scrollIntoView': await loc.scrollIntoViewIfNeeded(); msg = 'Scrolled to'; break;
+				default:
+					throw new ToolError('INVALID_ARGS', `Unknown action "${action}".`,
+						'Use click, dblclick, rightclick, type, append, hover, clear, select, focus, blur, check, uncheck, press, scrollIntoView.');
+			}
+		});
+		await waitAfter(page, options.input.waitAfter);
+		return textResult(`${msg!} ${targetLabel(options.input)}${dialogNote}`);
+	}
+}

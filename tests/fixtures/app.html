@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>WebCure Fixture</title>
+<style>
+  .hidden { display: none; }
+  .spinner { width: 20px; height: 20px; background: #ccc; }
+  nav ul ul { margin-left: 1em; }
+</style>
+</head>
+<body>
+<nav role="navigation">
+  <ul>
+    <li><button id="admin-btn" aria-expanded="false" onclick="document.getElementById('admin-sub').classList.toggle('hidden'); this.setAttribute('aria-expanded', String(!document.getElementById('admin-sub').classList.contains('hidden')))">Admin</button>
+      <ul id="admin-sub" class="hidden">
+        <li><a href="#users" onclick="showUsers()">Users</a></li>
+        <li><a href="#roles">Import/Export</a></li>
+      </ul>
+    </li>
+  </ul>
+</nav>
+<main>
+  <h1>Fixture Home</h1>
+  <form id="login" onsubmit="event.preventDefault(); document.getElementById('status').textContent = 'Welcome ' + document.getElementById('user').value;">
+    <label for="user">Username</label> <input id="user" name="user">
+    <label for="pw">Password</label> <input id="pw" type="password" name="pw">
+    <label for="country">Country</label>
+    <select id="country"><option value="">--</option><option value="PK">Pakistan</option><option value="US">United States</option></select>
+    <label><input type="checkbox" id="remember"> Remember me</label>
+    <button type="submit">Sign in</button>
+  </form>
+  <p id="status" data-testid="status">Not signed in</p>
+  <button id="confirm-btn" onclick="document.getElementById('confirm-result').textContent = confirm('Proceed?') ? 'confirmed' : 'cancelled'">Delete</button>
+  <span id="confirm-result"></span>
+  <button id="disabled-btn" disabled>Locked</button>
+  <button id=":r1:" onclick="this.textContent = 'Odd clicked'">Odd id</button>
+  <button onclick="fetch('/api/data?x=1').then(r => r.json()).then(j => document.getElementById('api').textContent = j.message); console.error('boom from fixture')">Load data</button>
+  <span id="api"></span>
+  <section id="users" class="hidden">
+    <h2>Users</h2>
+    <input type="search" placeholder="Search users" id="search" onkeydown="if (event.key === 'Enter') runSearch(this.value)">
+    <div id="busy" class="spinner hidden" role="progressbar"></div>
+    <table id="grid">
+      <thead><tr><th>Name</th><th>Email</th><th>Status</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </section>
+  <a href="/download" download>Download report</a>
+</main>
+<script>
+  const USERS = [['Alice', 'alice@x.test', 'Active'], ['Bob', 'bob@x.test', 'Inactive'], ['Carol', 'carol@x.test', 'Active']];
+  function render(rows) {
+    document.querySelector('#grid tbody').innerHTML = rows.map(r => '<tr>' + r.map(c => '<td>' + c + '</td>').join('') + '</tr>').join('');
+  }
+  function showUsers() { document.getElementById('users').classList.remove('hidden'); render(USERS); }
+  function runSearch(q) {
+    const busy = document.getElementById('busy');
+    busy.classList.remove('hidden');
+    setTimeout(() => { render(USERS.filter(r => r[0].toLowerCase().includes(q.toLowerCase()))); busy.classList.add('hidden'); }, 600);
+  }
+</script>
+  <section id="extras">
+    <input type="file" id="upload" onchange="document.getElementById('upload-name').textContent = this.files[0] ? this.files[0].name : ''">
+    <span id="upload-name"></span>
+    <button id="popup-btn" onclick="window.open('/?popup', '_blank')">Open popup</button>
+    <iframe name="inner" src="/frame"></iframe>
+  </section>
+</body>
+</html>
