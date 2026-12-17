@@ -57,3 +57,4 @@
 - `src/bridge/tool-schemas.ts` is the single source of truth; `npm run sync:tools` regenerates `package.json` and `npm run check:tools` detects drift. `npm run sync:cli` keeps `.webcure/cli.js` in sync with the template.
 - New test suites: `core`, `transport` (real CLI ↔ bridge, API auth, Python client) and `browser` (fixture app in headless Chromium, generated Python scripts executed). `npm test` runs everything.
 - Requires VS Code 1.101+.
+- Building and packaging now require Node.js 22+ (`.nvmrc`). `tsx` was upgraded (esbuild 0.28), and `overrides` pin patched `glob`, `minimatch` and `css-what` inside `@vscode/vsce`, so `npm audit` reports 0 vulnerabilities. `css-what` 8 is ESM-only, so `vsce` fails with `ERR_REQUIRE_ESM` on older Node.

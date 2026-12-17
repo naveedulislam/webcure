@@ -10,7 +10,8 @@
     "url": "https://github.com/naveedulislam/webcure.git"
   },
   "engines": {
-    "vscode": "^1.101.0"
+    "vscode": "^1.101.0",
+    "node": ">=22"
   },
   "categories": [
     "Testing",
@@ -4089,13 +4090,16 @@
     "@types/vscode": "^1.95.0",
     "@vscode/vsce": "^3.2.2",
     "playwright": "^1.58.2",
-    "tsx": "^4.21.0",
+    "tsx": "^4.23.16",
     "typescript": "^5.6.3"
   },
   "dependencies": {
     "playwright-core": "^1.47.2"
   },
   "overrides": {
-    "xml2js": ">=0.5.0"
+    "xml2js": ">=0.5.0",
+    "glob": "^15.0.5",
+    "minimatch": "^11.0.13",
+    "css-what": "^8.1.0"
   }
 }

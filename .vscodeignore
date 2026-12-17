@@ -25,3 +25,4 @@ default.profraw
 # Exclude all node_modules except playwright-core
 node_modules/**
 !node_modules/playwright-core/**
+.nvmrc

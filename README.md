@@ -100,7 +100,7 @@ See [CHANGELOG.md](CHANGELOG.md) for the full list and [docs/agent-instructions.
 
 ## Prerequisites
 
-- **Node.js 18+** — check with `node --version`
+- **Node.js 22+** for building and packaging. Check with `node --version`; the repo's `.nvmrc` pins 22, so `nvm use` picks it up. Older Node fails at `npm run package` with `ERR_REQUIRE_ESM`, because the patched `css-what` used by `vsce` is ESM-only.
 - **npm** — comes with Node.js
 - **Google Chrome or Microsoft Edge** — WebCure uses `playwright-core` with your system browser by default. To use Playwright's bundled Chromium instead, run `npx playwright install chromium` and set `webcure.browser.channel` to `chromium`.
 - **VS Code 1.101+** with GitHub Copilot — for Language Model Tools and tool sets
